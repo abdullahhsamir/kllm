@@ -190,6 +190,24 @@ def _ago(timestamp: float | None) -> str:
     return "" if timestamp is None else f"{duration(time.time() - timestamp)} ago"
 
 
+QUEUE_HINT_AFTER = 120
+
+
+def queue_hint(waited_seconds: float) -> str:
+    """Shown once a run has waited a while for a GPU, so a long queue doesn't look like a hang."""
+    if waited_seconds < QUEUE_HINT_AFTER:
+        return ""
+    return "Kaggle's free GPUs are busy; the run keeps its place. Ctrl+C is safe: kllm reopens it."
+
+
+def quota_text(quota: dict) -> Text:
+    used, total = quota["used_h"], quota["total_h"]
+    text = Text(f"{used:.1f} of {total:.0f} h used this week ") + _bar(used / total if total else 0, 12)
+    if quota.get("resets"):
+        text += Text(f"   resets {quota['resets']:%b %d}", style="dim")
+    return text
+
+
 def dashboard(
     profile_name: str, kaggle_user: str, run: dict, snap, message: str = "", stop_requested_at: float | None = None
 ) -> Panel:
@@ -205,7 +223,12 @@ def dashboard(
     if running and run.get("started"):
         left = run["hours"] - (time.time() - run["started"]) / 3600
         status += Text(f"   up {duration(time.time() - run['started'])} · stops in about {max(left, 0):.1f} h", style="dim")
+    queued_for = time.time() - run["started"] if state == "QUEUED" and run.get("started") else None
+    if queued_for is not None:
+        status += Text(f"   for {duration(queued_for)}", style="dim")
     table.add_row("Server", status)
+    if queued_for is not None and queue_hint(queued_for):
+        table.add_row("", Text(queue_hint(queued_for), style="yellow"))
 
     if run and state in ACTIVE:
         table.add_row("Model", f"{run.get('model')} · {run.get('ctx') or 0:,} context")
@@ -231,6 +254,9 @@ def dashboard(
             table.add_row("", Text(f"GPU stats {_ago(snap.gpus_at)}", style="dim"))
         else:
             table.add_row("GPU", Text("waiting for stats (they start once the server is ready)", style="dim"))
+
+    if snap.quota:
+        table.add_row("GPU hours", quota_text(snap.quota))
 
     if snap.error:
         table.add_row("", Text(snap.error, style="yellow"))

@@ -16,6 +16,7 @@ from . import config, kaggle_ops, notebook
 
 STATUS_EVERY = 20
 HEALTH_EVERY = 20
+QUOTA_EVERY = 300  # GPU hours change slowly
 
 
 @dataclass
@@ -29,6 +30,7 @@ class Snapshot:
     error: str | None = None
     url: str | None = None  # from the run's own log, so it's never a stale saved URL
     stopped: bool = False  # the run's log says it stopped (Kaggle may still show it running while it closes)
+    quota: dict | None = None  # this week's GPU hours, from kaggle_ops.gpu_quota
 
 
 class Monitor:
@@ -61,13 +63,19 @@ class Monitor:
                 setattr(self.snapshot, key, value)
 
     def _poll_status(self) -> None:
-        api = None
+        api, quota_at = None, 0.0
         while not self._stop.is_set():
             try:
                 api = api or self.api or kaggle_ops.connect(self.profile.kaggle_token)
                 self._set(status=kaggle_ops.status(api, self.profile.kernel_ref), checked_at=time.time(), error=None)
             except Exception as e:  # keep the dashboard alive through network trouble
                 self._set(error=f"Kaggle: {e}")
+            if api and time.time() - quota_at > QUOTA_EVERY:
+                try:
+                    self._set(quota=kaggle_ops.gpu_quota(api))
+                    quota_at = time.time()
+                except Exception:  # the GPU-hours line is optional; keep the last value
+                    pass
             self._stop.wait(STATUS_EVERY)
 
     def _read_log(self) -> None:

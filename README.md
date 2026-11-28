@@ -20,6 +20,12 @@
 starts it on Kaggle's two Tesla T4 GPUs, opens a secure public URL, and hands you an API key you can plug into
 Qwen Code, Claude Code, Cline, Open WebUI or your own code. No GPU, no cloud bill, no notebook clicking.
 
+> [!NOTE]
+> **For study purposes.** kllm is a personal learning project about serving open LLMs: llama.cpp, the Kaggle
+> and Hugging Face APIs, secure tunnels and CLI design. It is not affiliated with or endorsed by Kaggle, Google,
+> Hugging Face or ngrok. Use it within [Kaggle's terms](https://www.kaggle.com/terms) and the licenses of the
+> models you run.
+
 <p align="center">
   <img src="docs/preview.svg" alt="kllm dashboard and deploy progress" width="820">
 </p>
@@ -27,7 +33,8 @@ Qwen Code, Claude Code, Cline, Open WebUI or your own code. No GPU, no cloud bil
 ## Features
 
 - **One command to a live API**: `kllm up` picks the model, deploys it, and prints the URL and key.
-- **Live dashboard**: run status, GPU load, memory and temperature per T4, URL health, time left.
+- **Live dashboard**: run status, GPU load, memory and temperature per T4, URL health, time left, and your
+  weekly GPU hours.
 - **Any GGUF model**: browse a Hugging Face repo's files with their sizes; files too big for 2× T4 are greyed out.
 - **Fast restarts**: llama.cpp is compiled once and cached, so every deploy after the first skips the build.
 - **Multiple accounts**: one profile per Kaggle account, switch with a key press.

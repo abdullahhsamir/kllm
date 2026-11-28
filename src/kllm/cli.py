@@ -8,6 +8,7 @@ import requests
 import typer
 from huggingface_hub.errors import HfHubHTTPError
 from rich.live import Live
+from rich.text import Text
 
 from . import agents, config, hf_ops, kaggle_ops, notebook, ui
 from .monitor import KeyReader, Monitor
@@ -232,12 +233,14 @@ def _deploy(api, profile: config.Profile, repo: str, file: str, name: str, ctx: 
         run_ref = f"{profile.kernel_ref}/{version}"
 
         steps.start("queue")
+        queued_at = time.monotonic()
         while (state := kaggle_ops.status(api, run_ref)) in ("QUEUED", "NEW_SCRIPT", "NONE"):
+            steps.detail["queue"] = ui.queue_hint(time.monotonic() - queued_at)
             time.sleep(10)
         if state != "RUNNING":
             steps.fail("queue", f"the run ended with status {state}")
             raise RuntimeError(f"Kaggle stopped the run ({state}). See: kllm logs")
-        steps.done("queue")
+        steps.done("queue", "")
 
         url = None
         for line in kaggle_ops.log_lines(api, run_ref):
@@ -344,6 +347,9 @@ def status():
     state = ui.display_status(kaggle_ops.status(api, profile.kernel_ref), last or {}, False, saved.get("stop_requested_at"))
     label = ui.STATUS_STYLE.get(state, ("", "", state.lower()))[2]
     console.print(f"Account [bold]{profile.kaggle_user}[/] ([dim]{profile.name}[/]) · server: [bold]{label}[/]")
+    quota = kaggle_ops.gpu_quota(api)
+    if quota:
+        console.print(Text("GPU hours: ") + ui.quota_text(quota))
     if state != "RUNNING" or not last:
         if state not in kaggle_ops.ACTIVE and state != "STOPPING":
             console.print("No server running. Start one with [bold]kllm up[/].")

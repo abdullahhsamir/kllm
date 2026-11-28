@@ -38,6 +38,22 @@ def connect(token: str):
     return api
 
 
+def gpu_quota(api) -> dict | None:
+    """This week's GPU hours: {"used_h", "total_h", "resets"} (resets is a UTC datetime)."""
+    from kagglesdk.kernels.types.kernels_api_service import ApiGetAcceleratorQuotaStatisticsRequest
+
+    with api.build_kaggle_client() as kaggle:
+        stats = kaggle.kernels.kernels_api_client.get_accelerator_quota_statistics(ApiGetAcceleratorQuotaStatisticsRequest())
+    quota = stats.gpu_quota
+    if quota is None:
+        return None
+    return {
+        "used_h": quota.time_used.total_seconds() / 3600,
+        "total_h": quota.total_time_allowed.total_seconds() / 3600,
+        "resets": stats.quota_refresh_time,
+    }
+
+
 def username(api) -> str:
     return api.config_values[api.CONFIG_NAME_USER]
 
