@@ -1,0 +1,136 @@
+"""Kaggle: account check, the private kllm-secrets dataset, and starting/watching the kllm-server run."""
+import collections
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import requests
+
+KERNEL_SLUG = "kllm-server"
+DATASET_SLUG = "kllm-secrets"
+SECRETS_FILE = "kllm-secrets.json"
+ACTIVE = ("QUEUED", "RUNNING", "NEW_SCRIPT")
+
+
+def connect(token: str):
+    """An authenticated KaggleApi for this API token. Raises ValueError if Kaggle rejects the token."""
+    os.environ["KAGGLE_API_TOKEN"] = token
+    # The SDK prints a long "how to log in" text on failure (even at import); kllm shows its own message.
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        from kaggle.api.kaggle_api_extended import AuthMethod, KaggleApi
+
+        api = KaggleApi()
+        try:
+            api.authenticate()
+        except SystemExit:
+            raise ValueError("Kaggle rejected this API token.") from None
+    # With a bad token the SDK silently falls back to other saved logins; don't let that pick another account.
+    if api.config_values.get(api.CONFIG_NAME_AUTH_METHOD) != str(AuthMethod.ACCESS_TOKEN):
+        raise ValueError("Kaggle rejected this API token.")
+    return api
+
+
+def username(api) -> str:
+    return api.config_values[api.CONFIG_NAME_USER]
+
+
+def status(api, kernel_ref: str) -> str:
+    """Status of the latest (or given) run, e.g. QUEUED, RUNNING, COMPLETE, ERROR. NONE if it never ran."""
+    try:
+        state = api.kernels_status(kernel_ref).status
+    except (requests.HTTPError, ValueError):
+        return "NONE"
+    return getattr(state, "name", str(state)).split(".")[-1].upper()
+
+
+def upload_secrets(api, dataset_ref: str, secrets: dict) -> None:
+    """Create or update the private dataset the run reads its tokens from, deleting older versions."""
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, SECRETS_FILE).write_text(json.dumps(secrets), encoding="utf-8")
+        meta = {"title": DATASET_SLUG, "id": dataset_ref, "licenses": [{"name": "unknown"}]}
+        Path(folder, "dataset-metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+        if _dataset_exists(api, dataset_ref):
+            result = api.dataset_create_version(folder, "kllm: tokens updated", quiet=True, delete_old_versions=True)
+        else:
+            result = api.dataset_create_new(folder, public=False, quiet=True)
+    if getattr(result, "error", None):
+        raise RuntimeError(f"Kaggle refused the kllm-secrets dataset: {result.error}")
+    for _ in range(60):  # a new dataset version takes a little while to process
+        if api.dataset_status(dataset_ref) == "ready":
+            return
+        time.sleep(5)
+    raise TimeoutError("The kllm-secrets dataset is still processing on Kaggle; try again in a minute.")
+
+
+def _dataset_exists(api, dataset_ref: str) -> bool:
+    try:
+        api.dataset_status(dataset_ref)
+        return True
+    except requests.HTTPError:
+        return False
+
+
+def start_run(api, user: str, notebook_json: str, dataset_ref: str, hours: float) -> int:
+    """Push the notebook as a new version of the private kllm-server notebook and run it on GPU T4 x2."""
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, f"{KERNEL_SLUG}.ipynb").write_text(notebook_json, encoding="utf-8")
+        meta = {
+            "id": f"{user}/{KERNEL_SLUG}",
+            "title": KERNEL_SLUG,
+            "code_file": f"{KERNEL_SLUG}.ipynb",
+            "language": "python",
+            "kernel_type": "notebook",
+            "is_private": True,
+            "enable_gpu": True,
+            "enable_internet": True,
+            "dataset_sources": [dataset_ref],
+            "competition_sources": [],
+            "kernel_sources": [],
+            "model_sources": [],
+            "docker_image_pinning_type": "original",  # same CUDA every run, so the llama.cpp cache keeps matching
+        }
+        Path(folder, "kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        result = api.kernels_push(folder, timeout=str(int(hours * 3600)), acc="NvidiaTeslaT4")
+    if result.error:
+        raise RuntimeError(f"Kaggle refused the run: {result.error}")
+    return result.version_number
+
+
+def log_lines(api, kernel_ref: str):
+    """Yield the run's log lines live. The stream replays from the start after a dropped connection."""
+    seen = 0
+    for _ in range(5):
+        try:
+            with contextlib.closing(api.kernels_logs_stream(kernel_ref)) as events:
+                for index, event in enumerate(events):
+                    if index < seen:
+                        continue
+                    seen = index + 1
+                    yield event.get("data") or ""
+            return
+        except requests.RequestException:
+            time.sleep(5)
+
+
+def full_log(api, kernel_ref: str) -> str:
+    """The saved log. Kaggle only saves it once a run has ended; use recent_log while it runs."""
+    return api.kernels_logs(kernel_ref)
+
+
+def recent_log(api, kernel_ref: str, seconds: float = 8, keep: int = 40) -> list[str]:
+    """Last lines of a running session's live log, read for a few seconds (the stream replays from the start)."""
+    lines: collections.deque[str] = collections.deque(maxlen=keep)
+
+    def read():
+        for line in log_lines(api, kernel_ref):
+            lines.append(line.rstrip("\n"))
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(seconds)
+    return list(lines)

@@ -1,0 +1,258 @@
+"""The Kaggle notebook kllm runs: restore llama.cpp, download the model, serve it, open an ngrok tunnel.
+
+Each cell prints a `[kllm] stage <name> <detail>` marker so the CLI can show progress,
+and the tunnel cell prints `Base URL: <url>`.
+"""
+import json
+import re
+
+STAGE_MARKER = re.compile(r"\[kllm\] stage (\w+)[ \t]*([^\r\n\\\"]*)")  # detail stops at JSON escapes
+URL_LINE = re.compile(r"Base URL:\s*(https://[^\s\"'\\]+)")
+GPU_LINE = re.compile(r"\[kllm\] gpu ([\d,.| ]+)")
+
+SETUP_CELL = """print("[kllm] stage setup", flush=True)
+import os, sys, json, subprocess, shutil, time
+from pathlib import Path
+
+ROOT = Path('/tmp/qwen-kaggle')  # keep: the cached llama.cpp binary expects this path
+ROOT.mkdir(parents=True, exist_ok=True)
+PORT = 8000
+
+gpus = subprocess.check_output(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'], text=True).strip().splitlines()
+assert len(gpus) == 2 and all('T4' in gpu for gpu in gpus), f'Expected GPU T4 x2, got {gpus}'
+assert shutil.which('nvcc') and shutil.which('cmake') and shutil.which('git'), 'nvcc, cmake and git are required.'
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'huggingface_hub', 'pyngrok', 'requests'], check=True)"""
+
+SECRETS_CELL = """found = list(Path('/kaggle/input').rglob('kllm-secrets.json'))
+assert found, 'The kllm-secrets dataset is not attached to this notebook.'
+SECRETS = json.loads(found[0].read_text())
+API_KEY = SECRETS['api_key']
+HF_TOKEN = SECRETS['hf_token']
+NGROK_TOKEN = SECRETS['ngrok_token']
+NGROK_DOMAIN = SECRETS.get('ngrok_domain')
+os.environ['HF_TOKEN'] = HF_TOKEN
+print('Tokens loaded.')"""
+
+# How llama.cpp is built for Kaggle's T4s. Also printed in the public cache's README.
+CMAKE_FLAGS = [
+    "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=75",
+    "-DGGML_CUDA_NCCL=OFF", "-DGGML_CUDA_NO_VMM=ON", "-DGGML_CCACHE=OFF", "-DLLAMA_BUILD_TESTS=OFF",
+    "-DCMAKE_LIBRARY_PATH=/usr/local/nvidia/lib64",
+]
+
+_LLAMA_CELL = """import hashlib, re
+from huggingface_hub import HfApi, hf_hub_download
+
+SRC = ROOT / "llama.cpp"
+BUILD = SRC / "build"
+SERVER = BUILD / "bin" / "llama-server"
+
+# A binary built for one CUDA version won't load on another, so the CUDA version is part of the cache key.
+cuda_version = re.search(r"V(\\d+\\.\\d+\\.\\d+)", subprocess.check_output(["nvcc", "--version"], text=True)).group(1)
+CACHE_FILE = f"llama-server-cuda{cuda_version}-sm75.tar.gz"
+api = HfApi(token=HF_TOKEN)
+CACHE_REPO = f"{api.whoami()['name']}/kaggle-llama-cache"
+api.create_repo(CACHE_REPO, private=True, exist_ok=True)
+
+# Where llama.cpp comes from: your private cache, then kllm's public cache (checksum-verified), then a fresh build.
+sources = {"auto": ["private", "public", "build"], "public": ["public"], "build": ["build"]}[LLAMA_FROM]
+if LLAMA_FROM == "auto" and not USE_PUBLIC_CACHE:
+    sources.remove("public")
+for source in sources:
+    if source == "private" and api.file_exists(CACHE_REPO, CACHE_FILE):
+        print("[kllm] stage llama restoring from your cache", flush=True)
+        tarball = hf_hub_download(repo_id=CACHE_REPO, filename=CACHE_FILE, local_dir=str(ROOT))
+        break
+    if source == "public" and api.file_exists(PUBLIC_CACHE_REPO, CACHE_FILE):
+        print("[kllm] stage llama from the kllm public cache", flush=True)
+        manifest = json.loads(Path(hf_hub_download(PUBLIC_CACHE_REPO, "manifest.json", local_dir=str(ROOT / "public"))).read_text())
+        tarball = hf_hub_download(PUBLIC_CACHE_REPO, CACHE_FILE, local_dir=str(ROOT / "public"))
+        digest = hashlib.sha256(Path(tarball).read_bytes()).hexdigest()
+        assert digest == manifest["builds"][CACHE_FILE]["sha256"], "Public llama.cpp build failed its checksum; not using it."
+        break
+    if source == "build":
+        print(f"[kllm] stage llama building for CUDA {cuda_version} (one time, about 45 minutes)", flush=True)
+        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", str(SRC)], check=True)
+        subprocess.run(["cmake", "-S", str(SRC), "-B", str(BUILD), *__CMAKE_FLAGS__], check=True)
+        subprocess.run(["cmake", "--build", str(BUILD), "--config", "Release", "--target", "llama-server", "-j", "4"], check=True)
+        commit = subprocess.check_output(["git", "-C", str(SRC), "rev-parse", "--short", "HEAD"], text=True).strip()
+        (SERVER.parent / "BUILD_INFO.txt").write_text(f"llama.cpp {commit}\\nCUDA {cuda_version}\\nsm_75\\n")
+        tarball = ROOT / CACHE_FILE
+        subprocess.run(["tar", "-czf", str(tarball), "-C", str(BUILD), "bin"], check=True)  # keeps .so symlinks
+        api.upload_file(path_or_fileobj=str(tarball), path_in_repo=CACHE_FILE, repo_id=CACHE_REPO)
+        break
+else:
+    raise RuntimeError(f"No llama.cpp build for CUDA {cuda_version} in: {', '.join(sources)}.")
+
+if source != "build":
+    BUILD.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["tar", "-xzf", str(tarball), "-C", str(BUILD)], check=True)
+assert SERVER.is_file(), "llama-server binary not found."
+os.environ["LD_LIBRARY_PATH"] = f"{SERVER.parent}:{os.environ.get('LD_LIBRARY_PATH', '')}"
+subprocess.run([str(SERVER), "--list-devices"], check=True)"""
+LLAMA_CELL = _LLAMA_CELL.replace("__CMAKE_FLAGS__", json.dumps(CMAKE_FLAGS))
+
+MODEL_CELL = """print(f"[kllm] stage download {MODEL_FILE}", flush=True)
+MODEL_PATH = hf_hub_download(repo_id=MODEL_REPO, filename=MODEL_FILE, local_dir=str(ROOT / "models"))
+print("Model downloaded:", MODEL_PATH)"""
+
+SERVER_CELL = """print(f"[kllm] stage server {MODEL_NAME}, {CONTEXT} context", flush=True)
+import requests
+
+LOG = ROOT / "server.log"
+env = os.environ.copy()
+env["CUDA_VISIBLE_DEVICES"] = "0,1"
+env["LLAMA_API_KEY"] = API_KEY
+
+cmd = [
+    str(SERVER),
+    "--model", str(MODEL_PATH),
+    "--alias", MODEL_NAME,
+    "--host", "127.0.0.1",
+    "--port", str(PORT),
+    "--n-gpu-layers", "all",
+    "--split-mode", "layer",
+    "--tensor-split", "1,1",
+    "--ctx-size", str(CONTEXT),
+    "--flash-attn", "on",
+    "--cache-type-k", "q8_0",   # compact KV cache so long context fits in GPU memory
+    "--cache-type-v", "q8_0",
+    "--parallel", "1",
+    "--jinja",
+    "--no-webui",
+]
+with LOG.open("w") as log:
+    server = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+LOCAL_URL = f"http://127.0.0.1:{PORT}"
+for _ in range(400):
+    if server.poll() is not None:
+        print(LOG.read_text()[-5000:])
+        raise RuntimeError("llama-server exited while loading the model (see its log above).")
+    try:
+        if requests.get(LOCAL_URL + "/health", timeout=3).status_code == 200:
+            break
+    except requests.RequestException:
+        pass
+    time.sleep(3)
+else:
+    server.terminate()
+    raise TimeoutError("llama-server did not become ready in 20 minutes.")
+print(f"{MODEL_NAME} is ready.")"""
+
+TUNNEL_CELL = """print("[kllm] stage tunnel", flush=True)
+from pyngrok import ngrok
+
+ngrok.set_auth_token(NGROK_TOKEN)
+check = requests.get(LOCAL_URL + "/v1/models", headers={"Authorization": "Bearer invalid-test-key"}, timeout=10)
+assert check.status_code in (401, 403), "The server accepted a wrong API key; refusing to expose it."
+options = {"domain": NGROK_DOMAIN} if NGROK_DOMAIN else {}
+tunnel = ngrok.connect(addr=PORT, proto="http", **options)
+BASE_URL = tunnel.public_url + "/v1"
+print("Base URL:", BASE_URL, flush=True)"""
+
+KEEP_ALIVE_CELL = """# Keep the server up until `kllm down` drops a newer stop file in the HF cache repo, or the run's time limit.
+# Every 15 s, report GPU load for the kllm dashboard: "[kllm] gpu index,util%,mem_used_MiB,mem_total_MiB,temp_C | ..."
+print("[kllm] stage ready", flush=True)
+GPU_QUERY = ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"]
+tick = 0
+while server.poll() is None:
+    time.sleep(15)
+    tick += 1
+    try:
+        rows = subprocess.check_output(GPU_QUERY, text=True).strip().splitlines()
+        print("[kllm] gpu " + " | ".join(",".join(v.strip() for v in row.split(",")) for row in rows), flush=True)
+    except Exception as e:  # stats are nice to have; never let them end the run
+        print("gpu stats failed:", e)
+    if tick % 2:
+        continue  # check the stop file every 30 s
+    try:
+        if api.file_exists(CACHE_REPO, "kllm-stop.txt"):
+            stop = hf_hub_download(CACHE_REPO, "kllm-stop.txt", force_download=True, local_dir=str(ROOT / "stop"))
+            if float(Path(stop).read_text().strip()) > DEPLOYED_AT:
+                print("[kllm] stage stopped", flush=True)
+                break
+    except Exception as e:  # a network blip must not end the run
+        print("stop check failed:", e)
+server.terminate()
+ngrok.kill()"""
+
+
+LLAMA_SOURCES = ("auto", "public", "build")
+
+
+def settings_cell(
+    repo: str, file: str, name: str, ctx: int, deployed_at: float, use_public_cache: bool, llama_from: str, public_repo: str
+) -> str:
+    if llama_from not in LLAMA_SOURCES:
+        raise ValueError(f"llama_from must be one of {LLAMA_SOURCES}")
+    return "\n".join([
+        "# Written by kllm for this run.",
+        f"MODEL_REPO = {json.dumps(repo)}",
+        f"MODEL_FILE = {json.dumps(file)}",
+        f"MODEL_NAME = {json.dumps(name)}",
+        f"CONTEXT = {int(ctx)}",
+        f"DEPLOYED_AT = {deployed_at!r}  # a `kllm down` after this moment stops the run",
+        f"USE_PUBLIC_CACHE = {bool(use_public_cache)!r}",
+        f"PUBLIC_CACHE_REPO = {json.dumps(public_repo)}",
+        f"LLAMA_FROM = {json.dumps(llama_from)}  # auto: your cache, then the public cache, then build",
+    ])
+
+
+def build(
+    repo: str,
+    file: str,
+    name: str,
+    ctx: int,
+    deployed_at: float,
+    use_public_cache: bool = True,
+    llama_from: str = "auto",
+    public_repo: str = "abdullah0x0/kllm-llama-server",
+) -> str:
+    """The notebook JSON for one deploy."""
+    settings = settings_cell(repo, file, name, ctx, deployed_at, use_public_cache, llama_from, public_repo)
+    sources = [settings, SETUP_CELL, SECRETS_CELL, LLAMA_CELL, MODEL_CELL, SERVER_CELL, TUNNEL_CELL, KEEP_ALIVE_CELL]
+    cells = [
+        {
+            "cell_type": "code",
+            "id": f"kllm-{i}",
+            "metadata": {},
+            "execution_count": None,
+            "outputs": [],
+            "source": src.splitlines(keepends=True),
+        }
+        for i, src in enumerate(sources)
+    ]
+    notebook = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
+        "cells": cells,
+    }
+    return json.dumps(notebook, indent=1)
+
+
+def parse_stage(line: str) -> tuple[str, str] | None:
+    match = STAGE_MARKER.search(line)
+    return (match.group(1), match.group(2).strip()) if match else None
+
+
+def parse_url(line: str) -> str | None:
+    match = URL_LINE.search(line)
+    return match.group(1) if match else None
+
+
+def parse_gpus(line: str) -> list[dict] | None:
+    """GPU stats from a `[kllm] gpu ...` line: one dict per GPU (util %, memory MiB, temperature C)."""
+    match = GPU_LINE.search(line)
+    if not match:
+        return None
+    gpus = []
+    for part in match.group(1).split("|"):
+        values = [v.strip() for v in part.split(",")]
+        try:
+            index, util, used, total, temp = (float(v) for v in values)
+        except ValueError:  # wrong field count, or nvidia-smi printed [N/A]
+            return None
+        gpus.append({"index": int(index), "util": util, "mem_used": used, "mem_total": total, "temp": temp})
+    return gpus

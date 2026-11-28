@@ -1,0 +1,550 @@
+"""kllm: run any GGUF model on Kaggle's free T4 GPUs and get an OpenAI-compatible URL."""
+import sys
+import time
+from typing import Annotated
+
+import questionary
+import requests
+import typer
+from huggingface_hub.errors import HfHubHTTPError
+from rich.live import Live
+
+from . import agents, config, hf_ops, kaggle_ops, notebook, ui
+from .monitor import KeyReader, Monitor
+from .ui import console
+
+app = typer.Typer(
+    add_completion=False,
+    rich_markup_mode="rich",
+    help="Run any GGUF model on Kaggle's free T4 GPUs and get an OpenAI-compatible URL.",
+)
+account_app = typer.Typer(help="Manage Kaggle accounts (one profile each).", rich_markup_mode="rich")
+app.add_typer(account_app, name="account")
+
+DEFAULT_MODEL = {"repo": "unsloth/Qwen3.8-27B-GGUF", "file": "Qwen3.8-27B-UD-Q4_K_XL.gguf", "ctx": 32768}
+FRIENDLY_ERRORS = (ValueError, RuntimeError, TimeoutError, KeyError, requests.RequestException, HfHubHTTPError)
+
+
+def _ask(question):
+    """Run a questionary prompt; Ctrl+C or Esc cancels the command."""
+    answer = question.ask()
+    if answer is None:
+        raise typer.Exit(1)
+    return answer
+
+
+def _profile() -> config.Profile:
+    profile = config.load_profile()
+    if not profile:
+        ui.error("No Kaggle account set up yet. Run [bold]kllm setup[/].")
+        raise typer.Exit(1)
+    return profile
+
+
+def _connect(profile: config.Profile):
+    with console.status(f"Connecting to Kaggle as {profile.kaggle_user}..."):
+        return kaggle_ops.connect(profile.kaggle_token)
+
+
+def model_name_for(file: str) -> str:
+    return file.removesuffix(".gguf").lower()
+
+
+# ---------------------------------------------------------------- setup & accounts
+
+
+def _ask_token(label: str, current: str | None, check):
+    """Ask for a token until `check(token)` passes; Enter keeps the current one. Returns (token, check result)."""
+    while True:
+        hint = " (Enter keeps the current one)" if current else ""
+        token = _ask(questionary.password(f"{label}{hint}:")).strip() or current
+        if not token:
+            continue
+        try:
+            with console.status("Checking..."):
+                result = check(token)
+            return token, result
+        except Exception as e:  # any failure here means "this token didn't work"; let the user retry
+            ui.error(f"That didn't work: {e}")
+
+
+@app.command()
+def setup(profile: Annotated[str | None, typer.Option("--profile", "-p", help="Profile name, e.g. personal or work.")] = None):
+    """Add or update a Kaggle account with its Hugging Face and ngrok tokens."""
+    ui.logo()
+    name = profile or _ask(questionary.text("Profile name:", default=config.active_name() or "default"))
+    existing = config.load_profile(name)
+
+    console.print(f"\n[bold]1/3 Kaggle[/]  kaggle.com → Settings → API → [{ui.ACCENT}]Generate New Token[/]")
+    kaggle_token, kaggle_user = _ask_token(
+        "Kaggle API token", existing and existing.kaggle_token, lambda t: kaggle_ops.username(kaggle_ops.connect(t))
+    )
+    ui.ok(f"Kaggle account: [bold]{kaggle_user}[/]")
+
+    console.print(f"\n[bold]2/3 Hugging Face[/]  huggingface.co/settings/tokens → token with [{ui.ACCENT}]write[/] access")
+    hf_token, hf_user = _ask_token("Hugging Face token", existing and existing.hf_token, hf_ops.check_token)
+    ui.ok(f"Hugging Face account: [bold]{hf_user}[/]")
+
+    console.print(f"\n[bold]3/3 ngrok[/]  dashboard.ngrok.com → [{ui.ACCENT}]Your Authtoken[/]")
+    ngrok_token, _ = _ask_token("ngrok authtoken", existing and existing.ngrok_token, lambda t: None)
+    ngrok_domain = _ask(questionary.text(
+        "ngrok static domain, so your URL never changes (optional, Enter to skip):",
+        default=(existing and existing.ngrok_domain) or "",
+    )).strip() or None
+    ui.warn("ngrok tokens can't be checked from here; a wrong one shows up when the tunnel opens.")
+
+    console.print(f"\n[bold]llama.cpp[/]  kllm needs a llama.cpp build for Kaggle's T4 GPUs.")
+    use_public_cache = _ask(questionary.confirm(
+        f"Use the prebuilt one from kllm's public cache ({hf_ops.PUBLIC_CACHE_REPO})? "
+        "If not, your first deploy builds its own (about 45 minutes, once).",
+        default=existing.use_public_cache if existing else True,
+    ))
+
+    saved = config.save_profile(
+        name, kaggle_user, hf_user, kaggle_token, hf_token, ngrok_token, ngrok_domain, use_public_cache
+    )
+    console.print()
+    ui.ok(f"Saved profile [bold]{saved.name}[/] and made it active. Next: [bold]kllm up[/]")
+
+
+@account_app.command("list")
+def account_list():
+    """Show your profiles."""
+    active = config.active_name()
+    names = config.profile_names()
+    if not names:
+        ui.warn("No profiles yet. Run [bold]kllm setup[/].")
+        return
+    for name in names:
+        p = config.load_profile(name)
+        marker = "[green]●[/]" if name == active else " "
+        console.print(f" {marker} [bold]{name}[/]  kaggle: {p.kaggle_user}  ·  hf: {p.hf_user}")
+
+
+@account_app.command("use")
+def account_use(name: Annotated[str, typer.Argument(help="Profile to switch to.")]):
+    """Switch the active Kaggle account."""
+    try:
+        config.use_profile(name)
+    except KeyError:
+        ui.error(f"No profile named '{name}'. See [bold]kllm account list[/].")
+        raise typer.Exit(1)
+    ui.ok(f"Now using [bold]{name}[/] ({config.load_profile(name).kaggle_user}).")
+
+
+@account_app.command("add")
+def account_add(name: Annotated[str, typer.Argument(help="Name for the new profile.")]):
+    """Add another Kaggle account."""
+    setup(profile=name)
+
+
+@account_app.command("remove")
+def account_remove(name: Annotated[str, typer.Argument(help="Profile to delete from this PC.")]):
+    """Forget a profile's tokens on this PC (nothing on Kaggle is deleted)."""
+    if name not in config.profile_names():
+        ui.error(f"No profile named '{name}'.")
+        raise typer.Exit(1)
+    if _ask(questionary.confirm(f"Delete profile '{name}' and its tokens from this PC?", default=False)):
+        config.remove_profile(name)
+        ui.ok(f"Removed {name}.")
+
+
+# ---------------------------------------------------------------- deploy
+
+
+def _pick_file(repo: str, token: str) -> hf_ops.GGUF:
+    with console.status(f"Listing {repo}..."):
+        files = hf_ops.list_gguf(repo, token)
+    choices = []
+    for f in files:
+        label = f"{f.file}  ({f.gb:.1f} GB)"
+        reason = "split into parts" if f.is_split else None if f.fits else "too big for 2× T4"
+        choices.append(questionary.Choice(label, value=f, disabled=reason))
+    if all(c.disabled for c in choices):
+        raise ValueError(f"No file in {repo} fits on 2× T4 (max {hf_ops.MAX_MODEL_GB} GB). Try a smaller model.")
+    return _ask(questionary.select("Which file? (Q4_K_M is a good default)", choices=choices))
+
+
+def _pick_model(token: str) -> tuple[str, str, int]:
+    recent = config.recent_models() or [DEFAULT_MODEL]
+    choices = [questionary.Choice(f"{m['file']}  ·  {m['repo']}", value=m) for m in recent]
+    choices.append(questionary.Choice("Another model from Hugging Face...", value="other"))
+    picked = _ask(questionary.select("Which model?", choices=choices))
+    if picked != "other":
+        return picked["repo"], picked["file"], picked["ctx"]
+    repo = _ask(questionary.text("Hugging Face repo with GGUF files (e.g. unsloth/Qwen3.8-27B-GGUF):")).strip()
+    return repo, _pick_file(repo, token).file, DEFAULT_MODEL["ctx"]
+
+
+def _find_file(repo: str, file: str, token: str) -> hf_ops.GGUF:
+    match = next((f for f in hf_ops.list_gguf(repo, token) if f.file == file), None)
+    if not match:
+        raise ValueError(f"'{file}' is not in {repo}. Copy the exact name from the repo's Files tab.")
+    if match.is_split:
+        raise ValueError(f"{file} is one part of a split model, which kllm can't load yet.")
+    return match
+
+
+def _wait_until_stopped(api, kernel_ref: str, minutes: int = 4) -> bool:
+    for _ in range(minutes * 6):
+        if kaggle_ops.status(api, kernel_ref) not in kaggle_ops.ACTIVE:
+            return True
+        time.sleep(10)
+    return False
+
+
+def _deploy(api, profile: config.Profile, repo: str, file: str, name: str, ctx: int, hours: float, llama_from: str) -> None:
+    steps = ui.Checklist()
+    deployed_at = time.time()
+    with Live(steps, console=console, refresh_per_second=8, transient=False):
+        steps.done("account", profile.kaggle_user)
+
+        steps.start("model", file)
+        gguf = _find_file(repo, file, profile.hf_token)
+        steps.done("model", f"{file} · {gguf.gb:.1f} GB")
+
+        steps.start("tokens")
+        if config.profile_state(profile.name).get("secrets_hash") != profile.secrets_hash():
+            kaggle_ops.upload_secrets(api, profile.dataset_ref, profile.notebook_secrets())
+            config.update_profile_state(profile.name, secrets_hash=profile.secrets_hash())
+            steps.done("tokens", "uploaded to your private kllm-secrets dataset")
+        else:
+            steps.done("tokens", "up to date")
+
+        steps.start("run")
+        nb = notebook.build(repo, file, name, ctx, deployed_at, profile.use_public_cache, llama_from, hf_ops.PUBLIC_CACHE_REPO)
+        version = kaggle_ops.start_run(api, profile.kaggle_user, nb, profile.dataset_ref, hours)
+        steps.done("run", f"kllm-server version {version}")
+        run_ref = f"{profile.kernel_ref}/{version}"
+
+        steps.start("queue")
+        while (state := kaggle_ops.status(api, run_ref)) in ("QUEUED", "NEW_SCRIPT", "NONE"):
+            time.sleep(10)
+        if state != "RUNNING":
+            steps.fail("queue", f"the run ended with status {state}")
+            raise RuntimeError(f"Kaggle stopped the run ({state}). See: kllm logs")
+        steps.done("queue")
+
+        url = None
+        for line in kaggle_ops.log_lines(api, run_ref):
+            stage = notebook.parse_stage(line)
+            if stage and stage[0] in steps.keys:
+                steps.advance_to(*stage)
+            url = notebook.parse_url(line)
+            if url:
+                steps.advance_to("tunnel")
+                steps.done("tunnel", url)
+                break
+        if not url:
+            steps.fail(steps.current() or "setup", "the run stopped; log below")
+
+    if not url:
+        console.print("[dim]" + "\n".join(kaggle_ops.full_log(api, run_ref).splitlines()[-40:]) + "[/]")
+        raise RuntimeError("The run ended before the server came up (see the log above).")
+
+    info = _server_info(url, profile.api_key)
+    if not info:
+        raise RuntimeError("The URL was printed but the server doesn't answer. Check: kllm logs")
+    model_id, served_ctx = info
+    config.update_profile_state(profile.name, last_run={
+        "url": url, "model": model_id, "ctx": served_ctx, "version": version, "started": deployed_at, "hours": hours,
+    })
+    config.remember_model(repo, file, ctx)
+    _show_connection(profile, url, model_id, served_ctx, hours)
+
+
+def _server_info(url: str, api_key: str, tries: int = 12) -> tuple[str, int] | None:
+    for _ in range(tries):
+        try:
+            r = requests.get(f"{url}/models", headers={"Authorization": f"Bearer {api_key}"}, timeout=15)
+            if r.status_code == 200:
+                model = r.json()["data"][0]
+                return model["id"], model.get("meta", {}).get("n_ctx")
+        except requests.RequestException:
+            pass
+        time.sleep(5)
+    return None
+
+
+def _show_connection(profile: config.Profile, url: str, model: str, ctx: int, hours_left: float | None) -> None:
+    console.print()
+    console.print(ui.connection_panel(profile.kaggle_user, url, profile.api_key, model, ctx, hours_left))
+    console.print(ui.snippets_panel(agents.snippets(url, profile.api_key, model)))
+    if agents.configure_qwen_code(url, profile.api_key, model, ctx):
+        ui.ok("Qwen Code is set up for this server: run [bold]qwen[/] in any project folder.")
+
+
+@app.command()
+def up(
+    repo: Annotated[str | None, typer.Option(help="Hugging Face repo with GGUF files.")] = None,
+    file: Annotated[str | None, typer.Option(help="GGUF file in that repo (asked if missing).")] = None,
+    name: Annotated[str | None, typer.Option(help="Model name for clients (default: from the file name).")] = None,
+    ctx: Annotated[int, typer.Option(help="Context size in tokens.")] = DEFAULT_MODEL["ctx"],
+    hours: Annotated[float, typer.Option(help="Stop the run automatically after this many hours (Kaggle max 12).")] = 8.0,
+    detach: Annotated[bool, typer.Option(help="Exit once the server is ready instead of opening the dashboard.")] = False,
+    llama_from: Annotated[str, typer.Option(hidden=True, help="Where llama.cpp comes from: auto, public or build.")] = "auto",
+):
+    """Deploy a model, get its URL, then watch it on the live dashboard."""
+    if llama_from not in notebook.LLAMA_SOURCES:
+        raise ValueError(f"--llama-from must be one of: {', '.join(notebook.LLAMA_SOURCES)}")
+    profile = _profile()
+    api = _connect(profile)
+
+    if kaggle_ops.status(api, profile.kernel_ref) in kaggle_ops.ACTIVE:
+        last = config.profile_state(profile.name).get("last_run") or {}
+        action = _ask(questionary.select(
+            f"A server is already running ({last.get('model', 'unknown model')}). What now?",
+            choices=["Show its connection info", "Stop it and deploy another model", "Cancel"],
+        ))
+        if action == "Show its connection info":
+            status()
+            if not detach:
+                watch()
+            return
+        if action == "Cancel":
+            return
+        hf_ops.request_stop(profile.hf_token, profile.cache_repo)
+        with console.status("Stopping the running server (it checks every 30 s)..."):
+            if not _wait_until_stopped(api, profile.kernel_ref):
+                raise TimeoutError("The old run hasn't stopped yet. Try again in a minute.")
+        ui.ok("Stopped.")
+
+    if repo and not file:
+        file = _pick_file(repo, profile.hf_token).file
+    elif not repo:
+        repo, file, ctx = _pick_model(profile.hf_token)
+
+    try:
+        _deploy(api, profile, repo, file, name or model_name_for(file), ctx, min(hours, 12), llama_from)
+    except KeyboardInterrupt:
+        ui.warn("Stopped watching. The run keeps going on Kaggle: [bold]kllm[/] to reopen the dashboard, or [bold]kllm down[/].")
+        raise typer.Exit(130)
+    if not detach:
+        watch()
+
+
+@app.command()
+def status():
+    """Show whether the server runs, and how to connect to it."""
+    profile = _profile()
+    api = _connect(profile)
+    state = kaggle_ops.status(api, profile.kernel_ref)
+    last = config.profile_state(profile.name).get("last_run")
+    console.print(f"Account [bold]{profile.kaggle_user}[/] ([dim]{profile.name}[/]) · server: [bold]{state.lower()}[/]")
+    if state != "RUNNING" or not last:
+        if state not in kaggle_ops.ACTIVE:
+            console.print("No server running. Start one with [bold]kllm up[/].")
+        return
+    hours_left = last["hours"] - (time.time() - last["started"]) / 3600
+    if not _server_info(last["url"], profile.api_key, tries=1):
+        ui.warn("The run is on, but the server isn't answering yet (still starting?). See [bold]kllm logs[/].")
+    _show_connection(profile, last["url"], last["model"], last["ctx"], max(hours_left, 0))
+
+
+@app.command()
+def down():
+    """Stop the server so it stops using your GPU hours."""
+    profile = _profile()
+    api = _connect(profile)
+    if kaggle_ops.status(api, profile.kernel_ref) not in kaggle_ops.ACTIVE:
+        console.print("No server running.")
+        return
+    hf_ops.request_stop(profile.hf_token, profile.cache_repo)
+    with console.status("Stopping (the server checks every 30 s)..."):
+        stopped = _wait_until_stopped(api, profile.kernel_ref)
+    if stopped:
+        ui.ok("Server stopped.")
+    else:
+        ui.warn("Stop requested. A run still loading stops as soon as it's up; check with [bold]kllm status[/].")
+
+
+@app.command()
+def logs(follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines.")] = False):
+    """Print the Kaggle log of the latest run (GPU stat lines left out)."""
+    profile = _profile()
+    api = _connect(profile)
+    show = lambda line: "[kllm] gpu " not in line and console.print(line.rstrip("\n"), markup=False)  # noqa: E731
+    if follow:
+        for line in kaggle_ops.log_lines(api, profile.kernel_ref):
+            show(line)
+    elif kaggle_ops.status(api, profile.kernel_ref) in kaggle_ops.ACTIVE:
+        with console.status("Reading the live log..."):
+            lines = kaggle_ops.recent_log(api, profile.kernel_ref, keep=400)
+        for line in [line for line in lines if "[kllm] gpu " not in line][-40:]:
+            show(line)
+    else:
+        console.print(kaggle_ops.full_log(api, profile.kernel_ref), markup=False)
+
+
+# ---------------------------------------------------------------- maintainer
+
+
+LLAMA_LICENSE_URL = "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/LICENSE"
+
+
+def public_cache_readme(builds: dict) -> str:
+    rows = "\n".join(
+        f"| `{name}` | {b['cuda']} | `{b['llama_cpp_commit']}` | `{b['sha256']}` |" for name, b in sorted(builds.items())
+    )
+    flags = " \\\n  ".join(notebook.CMAKE_FLAGS)
+    return f"""---
+license: mit
+tags: [llama.cpp, kaggle, kllm]
+---
+
+# kllm llama-server for Kaggle T4
+
+Prebuilt [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` for Kaggle's **GPU T4 x2**
+notebooks (CUDA arch `sm_75`), used by kllm so a first deploy takes seconds instead
+of a ~45 minute build.
+
+| File | CUDA | llama.cpp commit | SHA-256 |
+|---|---|---|---|
+{rows}
+
+kllm downloads the file matching the session's CUDA version, checks its SHA-256 against `manifest.json`,
+and refuses it on a mismatch. Users can opt out in `kllm setup`, and their first deploy then builds its own.
+
+## How it was built
+
+On a Kaggle GPU T4 x2 notebook (pinned original environment), from a shallow clone of llama.cpp:
+
+```bash
+cmake -S llama.cpp -B llama.cpp/build \\
+  {flags}
+cmake --build llama.cpp/build --config Release --target llama-server -j 4
+tar -czf <file> -C llama.cpp/build bin
+```
+
+The archive must be unpacked to `/tmp/qwen-kaggle/llama.cpp/build` (the binary's library path points there).
+
+## License
+
+llama.cpp is MIT-licensed; its license is included as `LICENSE-llama.cpp`.
+"""
+
+
+@app.command("publish-cache", hidden=True)
+def publish_cache(
+    llama_commit: Annotated[str | None, typer.Option(help="llama.cpp commit, for builds that don't record it.")] = None,
+):
+    """(Maintainers) Copy your private llama.cpp builds to kllm's public cache."""
+    profile = _profile()
+    if profile.hf_user != hf_ops.PUBLIC_CACHE_REPO.split("/")[0]:
+        raise ValueError(f"Only the owner of {hf_ops.PUBLIC_CACHE_REPO} can publish to it.")
+    with console.status("Publishing to the public cache..."):
+        license_text = requests.get(LLAMA_LICENSE_URL, timeout=30)
+        license_text.raise_for_status()
+        published = hf_ops.publish_cache(
+            profile.hf_token, profile.cache_repo, hf_ops.PUBLIC_CACHE_REPO,
+            readme_for=public_cache_readme, extra_files={"LICENSE-llama.cpp": license_text.content}, llama_commit=llama_commit,
+        )
+    for p in published:
+        ui.ok(f"{p['file']}  ·  CUDA {p['cuda']}  ·  llama.cpp {p['llama_cpp_commit']}  ·  sha256 {p['sha256'][:16]}...")
+    console.print(f"Public cache: https://huggingface.co/{hf_ops.PUBLIC_CACHE_REPO}")
+
+
+# ---------------------------------------------------------------- dashboard
+
+
+def _server_state(name: str) -> str:
+    try:
+        profile = config.load_profile(name)
+        return kaggle_ops.status(kaggle_ops.connect(profile.kaggle_token), profile.kernel_ref)
+    except FRIENDLY_ERRORS:
+        return "UNKNOWN"
+
+
+def _accounts_menu() -> None:
+    names = config.profile_names()
+    with console.status("Checking your accounts..."):
+        states = {name: _server_state(name) for name in names}
+    choices = []
+    for name in names:
+        p = config.load_profile(name)
+        server = "server running" if states[name] == "RUNNING" else states[name].lower().replace("_", " ")
+        current = "  [current]" if name == config.active_name() else ""
+        choices.append(questionary.Choice(f"{name}  ·  {p.kaggle_user}  ·  {server}{current}", value=("use", name)))
+    choices += [
+        questionary.Separator(),
+        questionary.Choice("Add another Kaggle account", value=("add", None)),
+        questionary.Choice("Change tokens of the current account", value=("edit", None)),
+        questionary.Choice("Remove an account from this PC", value=("remove", None)),
+        questionary.Choice("Back", value=("back", None)),
+    ]
+    action, name = _ask(questionary.select("Accounts (pick one to switch to it):", choices=choices))
+    if action == "use":
+        account_use(name)
+    elif action == "add":
+        setup(profile=_ask(questionary.text("Name for the new profile (e.g. work):")).strip())
+    elif action == "edit":
+        setup(profile=config.active_name())
+    elif action == "remove":
+        account_remove(_ask(questionary.select("Remove which account?", choices=names)))
+
+
+DASHBOARD_ACTIONS = {"u": "deploy", "d": "stop", "a": "accounts", "c": "connect", "l": "logs", "q": "quit", "\x03": "quit"}
+
+
+@app.command()
+def watch():
+    """Live dashboard: server status, GPU usage, URL health. Keys: u d a c l q."""
+    message = ""
+    while True:
+        profile = _profile()
+        mon = Monitor(profile).start()
+        action = None
+        try:
+            with KeyReader() as keys, Live(console=console, refresh_per_second=4, transient=True) as live:
+                while action is None:
+                    live.update(ui.dashboard(profile.name, profile.kaggle_user, mon.run, mon.get(), message))
+                    action = DASHBOARD_ACTIONS.get(keys.read(0.25) or "")
+        finally:
+            mon.stop()
+        message = ""
+        if action == "quit":
+            console.print("[dim]Left the dashboard. The server keeps running; [bold]kllm[/] reopens it.[/]")
+            return
+        try:
+            if action == "deploy":
+                up(detach=True)
+            elif action == "stop":
+                down()
+            elif action == "accounts":
+                _accounts_menu()
+            elif action == "connect":
+                status()
+            elif action == "logs":
+                logs()
+        except typer.Exit:
+            pass
+        except FRIENDLY_ERRORS as e:
+            message = str(e)
+
+
+@app.callback(invoke_without_command=True)
+def _root(ctx: typer.Context):
+    if ctx.invoked_subcommand is None:
+        ui.logo()
+        if not config.load_profile():
+            console.print("Welcome! Let's connect your Kaggle, Hugging Face and ngrok accounts.\n")
+            setup()
+        watch()
+
+
+def main() -> None:
+    try:
+        result = app(standalone_mode=False)  # returns the exit code when a command calls typer.Exit
+        sys.exit(result if isinstance(result, int) else 0)
+    except FRIENDLY_ERRORS as e:
+        ui.error(str(e))
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except Exception as e:  # click usage errors and the like
+        import click
+
+        if isinstance(e, click.ClickException):
+            e.show()
+            sys.exit(e.exit_code)
+        raise

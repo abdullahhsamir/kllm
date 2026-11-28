@@ -1,0 +1,28 @@
+[project]
+name = "kllm"
+version = "0.3.0"
+description = "Run any GGUF model on Kaggle's free T4 GPUs and get an OpenAI-compatible URL."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "kaggle>=2.2",
+    "six",  # kaggle 2.2.5 imports six without declaring it
+    "huggingface_hub>=1.0",
+    "requests",
+    "rich>=13",
+    "questionary>=2",
+    "typer>=0.12",
+]
+
+[project.scripts]
+kllm = "kllm.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kllm"]
+
+[dependency-groups]
+dev = ["pytest"]
