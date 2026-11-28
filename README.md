@@ -1,39 +1,198 @@
-# kllm
+<p align="center">
+  <img src="docs/logo.svg" alt="kllm" width="720">
+</p>
 
-Run any GGUF model on Kaggle's free GPU T4 x2 and get an OpenAI-compatible URL + API key
-you can plug into Qwen Code, Claude Code, Cline, Open WebUI or your own code.
+<p align="center">
+  <b>Run any GGUF model on Kaggle's free GPUs and get an OpenAI-compatible API in one command.</b>
+</p>
 
-## Install
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/GPU-Kaggle%20T4%20%C3%972-20BEFF?logo=kaggle&logoColor=white" alt="Kaggle T4 x2">
+  <img src="https://img.shields.io/badge/engine-llama.cpp-00C2A8" alt="llama.cpp">
+  <img src="https://img.shields.io/badge/API-OpenAI%20%26%20Anthropic%20compatible-00A8FF" alt="OpenAI and Anthropic compatible">
+  <img src="https://img.shields.io/badge/status-alpha-F5A623" alt="alpha">
+</p>
 
-```powershell
+---
+
+**kllm** turns a free Kaggle notebook into your own private LLM server. Pick a model from Hugging Face, and kllm
+starts it on Kaggle's two Tesla T4 GPUs, opens a secure public URL, and hands you an API key you can plug into
+Qwen Code, Claude Code, Cline, Open WebUI or your own code. No GPU, no cloud bill, no notebook clicking.
+
+<p align="center">
+  <img src="docs/preview.svg" alt="kllm dashboard and deploy progress" width="820">
+</p>
+
+## Features
+
+- **One command to a live API**: `kllm up` picks the model, deploys it, and prints the URL and key.
+- **Live dashboard**: run status, GPU load, memory and temperature per T4, URL health, time left.
+- **Any GGUF model**: browse a Hugging Face repo's files with their sizes; files too big for 2× T4 are greyed out.
+- **Fast restarts**: llama.cpp is compiled once and cached, so every deploy after the first skips the build.
+- **Multiple accounts**: one profile per Kaggle account, switch with a key press.
+- **Works with your tools**: Qwen Code is configured automatically; ready-to-paste settings for everything else.
+- **Private by default**: your tokens stay on your PC and in private resources on your own accounts.
+
+## Quick start
+
+**1. Install** (needs [uv](https://docs.astral.sh/uv/) and Python 3.11+)
+
+```bash
+git clone https://github.com/abdullahhsamir/kllm.git
+cd kllm
 uv tool install --editable .
 ```
 
-## Use
+**2. Connect your accounts**
 
-```powershell
-kllm            # logo + menu
-kllm setup      # Kaggle API token, Hugging Face token (write), ngrok authtoken
-kllm up         # pick a model, watch it deploy, get the URL
-kllm status     # URL, key, model, time left
-kllm down       # stop the server (saves GPU hours)
-kllm logs -f    # the Kaggle log, live
-kllm account list | use NAME | add NAME | remove NAME
+```bash
+kllm setup
 ```
 
-`kllm up --repo unsloth/Qwen3.8-27B-GGUF --file Qwen3.8-27B-UD-Q4_K_XL.gguf --ctx 32768 --hours 4`
-skips the menus.
+You'll need three tokens; kllm checks each one as you enter it:
 
-## What it creates
+| Service | Where to get it | Used for |
+|---|---|---|
+| Kaggle | kaggle.com → Settings → API → *Generate New Token* | starting GPU runs |
+| Hugging Face | huggingface.co/settings/tokens (**write** access) | downloading models, caching llama.cpp |
+| ngrok | dashboard.ngrok.com → *Your Authtoken* | the public HTTPS URL |
 
-- Locally: `~/.kllm/config.json` and `~/.kllm/credentials.json` (your tokens).
-- On each Kaggle account: a private notebook `kllm-server` and a private dataset `kllm-secrets`
-  (the tokens the run reads).
-- On Hugging Face: a private repo `<you>/kaggle-llama-cache` with the compiled llama.cpp, so only
-  the first run per CUDA version spends ~1 hour building.
+**3. Deploy a model**
+
+```bash
+kllm up
+```
+
+Pick a model, watch the progress, and get your connection details:
+
+```
+╭─ Server ready ───────────────────────────────────────────╮
+│  Base URL  https://xxxx.ngrok-free.app/v1                │
+│  API key   kllm-xxxxxxxxxxxxxxxx                         │
+│  Model     qwen3.8-27b-ud-q4_k_xl · 32,768 tokens        │
+╰──────────────────────────────────────────────────────────╯
+```
+
+kllm then stays open on the live dashboard. Press `q` to leave it; the server keeps running.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `kllm` | Home screen: logo and live dashboard (runs setup on first use) |
+| `kllm setup` | Add or update an account's Kaggle, Hugging Face and ngrok tokens |
+| `kllm up` | Deploy a model, then open the dashboard |
+| `kllm status` | URL, API key, model and time left, plus copy-paste settings |
+| `kllm down` | Stop the server (saves your GPU hours) |
+| `kllm logs [-f]` | The Kaggle run's log, live with `-f` |
+| `kllm watch` | Open the dashboard |
+| `kllm account list \| add \| use \| remove` | Manage Kaggle accounts |
+
+Skip the menus with flags:
+
+```bash
+kllm up --repo unsloth/Qwen3.8-27B-GGUF --file Qwen3.8-27B-UD-Q4_K_XL.gguf --ctx 32768 --hours 4
+```
+
+`--detach` exits once the server is ready, for scripts.
+
+### Dashboard keys
+
+| Key | Action |
+|---|---|
+| `u` | Deploy, or replace the running model |
+| `d` | Stop the server |
+| `a` | Accounts: switch, add, edit tokens, remove |
+| `c` | Connection info and copy-paste settings |
+| `l` | Last lines of the live log |
+| `q` | Leave the dashboard (the server keeps running) |
+
+## Connect your tools
+
+The server speaks both the **OpenAI** (`/v1/chat/completions`) and **Anthropic** (`/v1/messages`) APIs.
+
+**Qwen Code** is set up automatically after every deploy. Just run `qwen`.
+
+**Cline, Roo Code, Continue, Open WebUI, …** choose an *OpenAI-compatible* provider and enter:
+
+```
+Base URL : https://xxxx.ngrok-free.app/v1
+API key  : kllm-…
+Model    : the model name kllm shows
+```
+
+**Claude Code**
+
+```powershell
+$env:ANTHROPIC_BASE_URL="https://xxxx.ngrok-free.app"; $env:ANTHROPIC_AUTH_TOKEN="kllm-…"; $env:ANTHROPIC_MODEL="<model>"; claude
+```
+
+**Python**
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="https://xxxx.ngrok-free.app/v1", api_key="kllm-…")
+print(client.chat.completions.create(model="<model>", messages=[{"role": "user", "content": "hi"}]))
+```
+
+`kllm status` prints all of these with your real URL and key filled in.
+
+## How it works
+
+```mermaid
+flowchart LR
+    PC["kllm on your PC"] -->|"notebook + model choice"| K["Kaggle notebook<br/>GPU T4 ×2"]
+    PC -->|"tokens (private dataset)"| K
+    HF[("Hugging Face<br/>model + llama.cpp cache")] --> K
+    K --> S["llama-server<br/>OpenAI + Anthropic API"]
+    S --> N["ngrok HTTPS URL"]
+    N --> T["Qwen Code · Claude Code<br/>Cline · your apps"]
+    K -.->|"live log: progress, GPU stats"| PC
+```
+
+1. kllm generates a notebook for your model and starts it on your Kaggle account as a private notebook, `kllm-server`.
+2. The run reads your tokens from a private Kaggle dataset, `kllm-secrets`, which kllm uploads only when they change.
+3. llama.cpp comes from your private Hugging Face cache, then kllm's public cache (SHA-256 verified), and is built
+   only if neither has a match (about 45 minutes, once per CUDA version).
+4. The model downloads, llama-server loads it across both T4s, and ngrok publishes it over HTTPS behind your API key.
+5. kllm follows the run's live log for progress and GPU stats. `kllm down` (or the `--hours` limit) stops it.
+
+## Choosing a model
+
+- **Format**: single-file GGUF (repos usually end in `-GGUF`, e.g. from `unsloth` or `bartowski`).
+- **Size**: up to about **26 GB**, since 2× T4 = 30 GB of GPU memory and the context needs the rest.
+  For a 27B–32B model, `Q4_K_M` / `Q4_K_XL` is the sweet spot.
+- **For coding agents**: pick an *instruct* model whose chat template supports tool calling.
+- **Context**: 32K by default (`--ctx`). Agents like Qwen Code need at least ~16K just for their instructions.
+
+## Security and privacy
+
+| What | Where it lives |
+|---|---|
+| Your tokens | `~/.kllm/credentials.json` on your PC, and the private Kaggle dataset `kllm-secrets` |
+| The model server | Your private Kaggle notebook `kllm-server`; only reachable with your API key |
+| llama.cpp builds | Your private HF repo `<you>/kaggle-llama-cache` |
+
+The public llama.cpp cache ([abdullah0x0/kllm-llama-server](https://huggingface.co/abdullah0x0/kllm-llama-server))
+is checksum-verified before use. If you'd rather build your own, answer *no* to the public cache in `kllm setup`.
 
 ## Limits
 
-- Single-file GGUF models up to ~26 GB (2x T4 = 30 GB of GPU memory).
-- Text only (vision projector files are skipped).
-- Kaggle allows one account per person; using several to stack free GPU hours can get them banned.
+- Kaggle gives about 30 GPU hours per week; one session runs for up to 12 hours.
+- Text models only (vision projector files are skipped).
+- The free ngrok plan allows one tunnel at a time per ngrok account.
+- Kaggle allows one account per person: use multiple profiles for separate people or teams, not to stack free hours.
+
+## Development
+
+```bash
+uv sync
+uv run --group dev pytest
+uv run python scripts/render_logo.py      # regenerate docs/logo.svg after changing the logo colors
+uv run python scripts/render_preview.py   # regenerate the docs/preview.svg screenshot
+```
+
+The code lives in `src/kllm/`: `cli.py` (commands, dashboard), `notebook.py` (the Kaggle notebook),
+`kaggle_ops.py`, `hf_ops.py`, `monitor.py`, `ui.py` (logo, theme, screens), `config.py` (profiles).
