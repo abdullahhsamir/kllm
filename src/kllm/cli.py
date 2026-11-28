@@ -22,7 +22,8 @@ app = typer.Typer(
 account_app = typer.Typer(help="Manage Kaggle accounts (one profile each).", rich_markup_mode="rich")
 app.add_typer(account_app, name="account")
 
-DEFAULT_MODEL = {"repo": "unsloth/Qwen3.8-27B-GGUF", "file": "Qwen3.8-27B-UD-Q4_K_XL.gguf", "ctx": 32768}
+DEFAULT_MODEL = {"repo": "unsloth/Qwen3.8-27B-GGUF", "file": "Qwen3.8-27B-UD-Q4_K_XL.gguf"}
+AUTO_CONTEXT = 0  # llama.cpp picks the largest context that fits the model and the GPUs
 FRIENDLY_ERRORS = (ValueError, RuntimeError, TimeoutError, KeyError, requests.RequestException, HfHubHTTPError)
 
 
@@ -70,7 +71,10 @@ def _ask_token(label: str, current: str | None, check):
 
 
 @app.command()
-def setup(profile: Annotated[str | None, typer.Option("--profile", "-p", help="Profile name, e.g. personal or work.")] = None):
+def setup(
+    profile: Annotated[str | None, typer.Option("--profile", "-p", help="Profile name, e.g. personal or work.")] = None,
+    own_llama: Annotated[bool, typer.Option("--own-llama", help="Build your own llama.cpp (about 45 minutes, once) instead of using kllm's prebuilt one.")] = False,
+):
     """Add or update a Kaggle account with its Hugging Face and ngrok tokens."""
     ui.logo()
     name = profile or _ask(questionary.text("Profile name:", default=config.active_name() or "default"))
@@ -94,17 +98,18 @@ def setup(profile: Annotated[str | None, typer.Option("--profile", "-p", help="P
     )).strip() or None
     ui.warn("ngrok tokens can't be checked from here; a wrong one shows up when the tunnel opens.")
 
-    console.print(f"\n[bold]llama.cpp[/]  kllm needs a llama.cpp build for Kaggle's T4 GPUs.")
-    use_public_cache = _ask(questionary.confirm(
-        f"Use the prebuilt one from kllm's public cache ({hf_ops.PUBLIC_CACHE_REPO})? "
-        "If not, your first deploy builds its own (about 45 minutes, once).",
-        default=existing.use_public_cache if existing else True,
-    ))
-
+    # The prebuilt llama.cpp from kllm's public cache is the default; --own-llama opts out.
     saved = config.save_profile(
-        name, kaggle_user, hf_user, kaggle_token, hf_token, ngrok_token, ngrok_domain, use_public_cache
+        name, kaggle_user, hf_user, kaggle_token, hf_token, ngrok_token, ngrok_domain, use_public_cache=not own_llama
     )
     console.print()
+    if own_llama:
+        ui.warn("Your first deploy will build its own llama.cpp (about 45 minutes, once).")
+    else:
+        console.print(
+            f"[dim]llama.cpp comes prebuilt from {hf_ops.PUBLIC_CACHE_REPO} (checksum-verified); "
+            "run `kllm setup --own-llama` to build your own instead.[/]"
+        )
     ui.ok(f"Saved profile [bold]{saved.name}[/] and made it active. Next: [bold]kllm up[/]")
 
 
@@ -166,15 +171,15 @@ def _pick_file(repo: str, token: str) -> hf_ops.GGUF:
     return _ask(questionary.select("Which file? (Q4_K_M is a good default)", choices=choices))
 
 
-def _pick_model(token: str) -> tuple[str, str, int]:
+def _pick_model(token: str) -> tuple[str, str]:
     recent = config.recent_models() or [DEFAULT_MODEL]
     choices = [questionary.Choice(f"{m['file']}  ·  {m['repo']}", value=m) for m in recent]
     choices.append(questionary.Choice("Another model from Hugging Face...", value="other"))
     picked = _ask(questionary.select("Which model?", choices=choices))
     if picked != "other":
-        return picked["repo"], picked["file"], picked["ctx"]
+        return picked["repo"], picked["file"]
     repo = _ask(questionary.text("Hugging Face repo with GGUF files (e.g. unsloth/Qwen3.8-27B-GGUF):")).strip()
-    return repo, _pick_file(repo, token).file, DEFAULT_MODEL["ctx"]
+    return repo, _pick_file(repo, token).file
 
 
 def _find_file(repo: str, file: str, token: str) -> hf_ops.GGUF:
@@ -294,7 +299,7 @@ def up(
     repo: Annotated[str | None, typer.Option(help="Hugging Face repo with GGUF files.")] = None,
     file: Annotated[str | None, typer.Option(help="GGUF file in that repo (asked if missing).")] = None,
     name: Annotated[str | None, typer.Option(help="Model name for clients (default: from the file name).")] = None,
-    ctx: Annotated[int, typer.Option(help="Context size in tokens.")] = DEFAULT_MODEL["ctx"],
+    ctx: Annotated[int, typer.Option(help="Context size in tokens. 0 = auto: the largest that fits the model and the GPUs.")] = AUTO_CONTEXT,
     hours: Annotated[float, typer.Option(help="Stop the run automatically after this many hours (Kaggle max 12).")] = 8.0,
     detach: Annotated[bool, typer.Option(help="Exit once the server is ready instead of opening the dashboard.")] = False,
     llama_from: Annotated[str, typer.Option(hidden=True, help="Where llama.cpp comes from: auto, public or build.")] = "auto",
@@ -326,7 +331,7 @@ def up(
     if repo and not file:
         file = _pick_file(repo, profile.hf_token).file
     elif not repo:
-        repo, file, ctx = _pick_model(profile.hf_token)
+        repo, file = _pick_model(profile.hf_token)
 
     try:
         _deploy(api, profile, repo, file, name or model_name_for(file), ctx, min(hours, 12), llama_from)
@@ -424,7 +429,7 @@ of a ~45 minute build.
 {rows}
 
 kllm downloads the file matching the session's CUDA version, checks its SHA-256 against `manifest.json`,
-and refuses it on a mismatch. Users can opt out in `kllm setup`, and their first deploy then builds its own.
+and refuses it on a mismatch. Users can opt out with `kllm setup --own-llama`, and their first deploy then builds its own.
 
 ## How it was built
 
@@ -508,8 +513,12 @@ def _adopt_url(profile: config.Profile, run: dict, url: str) -> None:
     """The run's log shows a URL kllm hadn't saved (e.g. the deploy screen was closed early): save it and
     point Qwen Code at it."""
     run["url"] = url
+    info = _server_info(url, profile.api_key, tries=1)  # the real model name and (auto-sized) context
+    if info:
+        run["model"], run["ctx"] = info
     config.update_profile_state(profile.name, last_run=run)
-    agents.configure_qwen_code(url, profile.api_key, run.get("model"), run.get("ctx") or DEFAULT_MODEL["ctx"])
+    if run.get("ctx"):
+        agents.configure_qwen_code(url, profile.api_key, run["model"], run["ctx"])
 
 
 DASHBOARD_ACTIONS = {"u": "deploy", "d": "stop", "a": "accounts", "c": "connect", "l": "logs", "q": "quit", "\x03": "quit"}

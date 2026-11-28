@@ -92,14 +92,14 @@ kllm then stays open on the live dashboard. Press `q` to leave it; the server ke
 | `kllm up` | Deploy a model, then open the dashboard |
 | `kllm status` | URL, API key, model and time left, plus copy-paste settings |
 | `kllm down` | Stop the server (saves your GPU hours) |
-| `kllm logs [-f]` | The Kaggle run's log, live with `-f` |
+| `kllm logs [-f]` | The Kaggle run's log, live with `-f`; llama-server's errors show as `[llama] ...` |
 | `kllm watch` | Open the dashboard |
 | `kllm account list \| add \| use \| remove` | Manage Kaggle accounts |
 
 Skip the menus with flags:
 
 ```bash
-kllm up --repo unsloth/Qwen3.8-27B-GGUF --file Qwen3.8-27B-UD-Q4_K_XL.gguf --ctx 32768 --hours 4
+kllm up --repo unsloth/Qwen3.8-27B-GGUF --file Qwen3.8-27B-UD-Q4_K_XL.gguf --hours 4
 ```
 
 `--detach` exits once the server is ready, for scripts.
@@ -172,7 +172,8 @@ flowchart LR
 - **Size**: up to about **26 GB**, since 2× T4 = 30 GB of GPU memory and the context needs the rest.
   For a 27B–32B model, `Q4_K_M` / `Q4_K_XL` is the sweet spot.
 - **For coding agents**: pick an *instruct* model whose chat template supports tool calling.
-- **Context**: 32K by default (`--ctx`). Agents like Qwen Code need at least ~16K just for their instructions.
+- **Context**: automatic by default. llama.cpp picks the largest context that fits the model and the GPUs' free
+  memory (never below 16K, which agents like Qwen Code need for their instructions). Pin a size with `--ctx 32768`.
 
 ## Security and privacy
 
@@ -183,7 +184,7 @@ flowchart LR
 | llama.cpp builds | Your private HF repo `<you>/kaggle-llama-cache` |
 
 The public llama.cpp cache ([abdullah0x0/kllm-llama-server](https://huggingface.co/abdullah0x0/kllm-llama-server))
-is checksum-verified before use. If you'd rather build your own, answer *no* to the public cache in `kllm setup`.
+is used by default and checksum-verified before use. To build your own instead, run `kllm setup --own-llama`.
 
 ## Limits
 

@@ -135,9 +135,22 @@ MODEL_CELL = """print(f"[kllm] stage download {MODEL_FILE}", flush=True)
 MODEL_PATH = hf_hub_download(repo_id=MODEL_REPO, filename=MODEL_FILE, local_dir=str(ROOT / "models"))
 print("Model downloaded:", MODEL_PATH)"""
 
-SERVER_CELL = """print(f"[kllm] stage server {MODEL_NAME}, {CONTEXT} context", flush=True)
+# Lines of llama-server's own log worth relaying to the run log (shown by `kllm logs` as "[llama] ...").
+SERVER_LOG_PATTERN = r"error|warn|fail|exceed|truncat|out of memory|llama_params_fit|n_ctx_slot|context size"
+MIN_AUTO_CONTEXT = 16384  # coding agents need about this much just for their instructions
+
+SERVER_ARGS_SNIPPET = """def server_args(context):
+    # context 0 = auto: llama.cpp's --fit picks the largest context that fits the model and the GPUs'
+    # free memory. It only adjusts arguments that are NOT set, so auto mode sets no layout at all.
+    if context:
+        return ["--ctx-size", str(context), "--n-gpu-layers", "all", "--split-mode", "layer", "--tensor-split", "1,1"]
+    return ["--fit", "on", "--fit-ctx", "__MIN_AUTO_CONTEXT__"]
+""".replace("__MIN_AUTO_CONTEXT__", str(MIN_AUTO_CONTEXT))
+
+_SERVER_CELL = """print(f"[kllm] stage server {MODEL_NAME}, {CONTEXT or 'auto'} context", flush=True)
 import requests
 
+__SERVER_ARGS_SNIPPET__
 LOG = ROOT / "server.log"
 env = os.environ.copy()
 env["CUDA_VISIBLE_DEVICES"] = "0,1"
@@ -149,10 +162,7 @@ cmd = [
     "--alias", MODEL_NAME,
     "--host", "127.0.0.1",
     "--port", str(PORT),
-    "--n-gpu-layers", "all",
-    "--split-mode", "layer",
-    "--tensor-split", "1,1",
-    "--ctx-size", str(CONTEXT),
+    *server_args(CONTEXT),
     "--flash-attn", "on",
     "--cache-type-k", "q8_0",   # compact KV cache so long context fits in GPU memory
     "--cache-type-v", "q8_0",
@@ -162,6 +172,23 @@ cmd = [
 ]
 with LOG.open("w") as log:
     server = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+def relay_server_log():
+    # Copy the important lines of llama-server's log into the run log, so `kllm logs` shows real errors.
+    important = re.compile(__SERVER_LOG_PATTERN__, re.I)
+    with LOG.open(errors="replace") as f:
+        while True:
+            line = f.readline()
+            if not line:
+                if server.poll() is not None:
+                    return
+                time.sleep(1)
+            elif important.search(line):
+                print("[llama] " + line.rstrip()[:300], flush=True)
+
+
+threading.Thread(target=relay_server_log, daemon=True).start()
 
 LOCAL_URL = f"http://127.0.0.1:{PORT}"
 for _ in range(400):
@@ -178,6 +205,9 @@ else:
     server.terminate()
     raise TimeoutError("llama-server did not become ready in 20 minutes.")
 print(f"{MODEL_NAME} is ready.")"""
+SERVER_CELL = _SERVER_CELL.replace("__SERVER_ARGS_SNIPPET__", SERVER_ARGS_SNIPPET).replace(
+    "__SERVER_LOG_PATTERN__", repr(SERVER_LOG_PATTERN)
+)
 
 TUNNEL_CELL = """print("[kllm] stage tunnel", flush=True)
 from pyngrok import ngrok

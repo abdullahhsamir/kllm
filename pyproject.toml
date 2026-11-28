@@ -1,6 +1,6 @@
 [project]
 name = "kllm"
-version = "0.3.4"
+version = "0.4.0"
 description = "Run any GGUF model on Kaggle's free T4 GPUs and get an OpenAI-compatible URL."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -231,7 +231,8 @@ def dashboard(
         table.add_row("", Text(queue_hint(queued_for), style="yellow"))
 
     if run and state in ACTIVE:
-        table.add_row("Model", f"{run.get('model')} · {run.get('ctx') or 0:,} context")
+        context = f"{run['ctx']:,} context" if run.get("ctx") else "auto context"
+        table.add_row("Model", f"{run.get('model')} · {context}")
         live_url = snap.url or run.get("url")
         if live_url:
             url = Text(live_url, style="bold")
