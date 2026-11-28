@@ -32,8 +32,11 @@ class Snapshot:
 
 
 class Monitor:
-    def __init__(self, profile: config.Profile):
+    def __init__(self, profile: config.Profile, api=None):
+        """`api`: a KaggleApi connected in the main thread. Connecting inside the threads swaps the
+        process-wide stdout while the dashboard is drawing."""
         self.profile = profile
+        self.api = api
         self.run = config.profile_state(profile.name).get("last_run") or {}
         self.snapshot = Snapshot()
         self._lock = threading.Lock()
@@ -61,7 +64,7 @@ class Monitor:
         api = None
         while not self._stop.is_set():
             try:
-                api = api or kaggle_ops.connect(self.profile.kaggle_token)
+                api = api or self.api or kaggle_ops.connect(self.profile.kaggle_token)
                 self._set(status=kaggle_ops.status(api, self.profile.kernel_ref), checked_at=time.time(), error=None)
             except Exception as e:  # keep the dashboard alive through network trouble
                 self._set(error=f"Kaggle: {e}")
@@ -74,7 +77,7 @@ class Monitor:
                 self._stop.wait(STATUS_EVERY)
                 continue
             try:
-                api = api or kaggle_ops.connect(self.profile.kaggle_token)
+                api = api or self.api or kaggle_ops.connect(self.profile.kaggle_token)
                 for line in kaggle_ops.log_lines(api, self.profile.kernel_ref):
                     if self._stop.is_set():
                         return

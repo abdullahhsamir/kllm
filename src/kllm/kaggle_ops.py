@@ -15,13 +15,16 @@ KERNEL_SLUG = "kllm-server"
 DATASET_SLUG = "kllm-secrets"
 SECRETS_FILE = "kllm-secrets.json"
 ACTIVE = ("QUEUED", "RUNNING", "NEW_SCRIPT")
+# sys.stdout is process-wide: two threads swapping it at once can restore each other's dummy buffer
+# and leave every later screen update going nowhere. One swap at a time.
+_QUIET = threading.Lock()
 
 
 def connect(token: str):
     """An authenticated KaggleApi for this API token. Raises ValueError if Kaggle rejects the token."""
-    os.environ["KAGGLE_API_TOKEN"] = token
     # The SDK prints a long "how to log in" text on failure (even at import); kllm shows its own message.
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    with _QUIET, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        os.environ["KAGGLE_API_TOKEN"] = token
         from kaggle.api.kaggle_api_extended import AuthMethod, KaggleApi
 
         api = KaggleApi()

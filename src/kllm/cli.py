@@ -516,7 +516,7 @@ def watch():
     while True:
         profile = _profile()
         stop_requested_at = config.profile_state(profile.name).get("stop_requested_at")
-        mon = Monitor(profile).start()
+        mon = Monitor(profile, api=_connect(profile)).start()  # connect here, not in the monitor's threads
         action = None
         try:
             with KeyReader() as keys, Live(console=console, refresh_per_second=4, transient=True) as live:
