@@ -204,3 +204,7 @@ uv run python scripts/render_preview.py   # regenerate the docs/preview.svg scre
 
 The code lives in `src/kllm/`: `cli.py` (commands, dashboard), `notebook.py` (the Kaggle notebook),
 `kaggle_ops.py`, `hf_ops.py`, `monitor.py`, `ui.py` (logo, theme, screens), `config.py` (profiles).
+
+## License
+
+[MIT](LICENSE). llama.cpp, which kllm runs on Kaggle, is also MIT-licensed.
