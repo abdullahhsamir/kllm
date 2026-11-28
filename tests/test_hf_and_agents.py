@@ -45,10 +45,24 @@ def test_qwen_code_setup_replaces_only_kllm_entries(isolated_home):
     assert env == ["OTHER_KEY=keep", "KLLM_API_KEY=kllm-key"]
     settings = json.loads((qwen / "settings.json").read_text())
     ids = [p["id"] for p in settings["modelProviders"]["openai"]]
-    assert ids == ["mine", "gemma"]
+    assert ids == ["mine", "kllm"]
     assert settings["modelProviders"]["openai"][1]["baseUrl"] == "https://u.ngrok-free.app/v1"
-    assert settings["model"]["name"] == "gemma"
+    assert settings["model"]["name"] == "kllm"
     assert settings["ui"] == {"theme": "dark"}
+
+
+def test_qwen_code_keeps_one_stable_entry_across_deploys(isolated_home):
+    """Qwen keeps the selected model id when settings change, so kllm's entry id must never change:
+    a new deploy (other model, other URL) only updates that entry's URL and label."""
+    (isolated_home / ".qwen").mkdir()
+    agents.configure_qwen_code("https://first.ngrok-free.app/v1", "k", "qwen3.8-27b-ud-q4_k_xl", 32768)
+    agents.configure_qwen_code("https://second.ngrok-free.app/v1", "k", "inkling-2-mini-ud-iq1_m", 16384)
+    settings = json.loads((isolated_home / ".qwen" / "settings.json").read_text())
+    [entry] = settings["modelProviders"]["openai"]
+    assert entry["id"] == "kllm" and settings["model"]["name"] == "kllm"
+    assert entry["baseUrl"] == "https://second.ngrok-free.app/v1"
+    assert "inkling-2-mini-ud-iq1_m" in entry["name"]
+    assert entry["generationConfig"]["contextWindowSize"] == 16384
 
 
 def test_qwen_code_setup_skipped_when_not_installed():

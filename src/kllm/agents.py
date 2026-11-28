@@ -3,6 +3,9 @@ import json
 from pathlib import Path
 
 KEY_NAME = "KLLM_API_KEY"
+# Qwen Code hot-reloads settings but keeps the selected model id, so kllm's entry id never changes:
+# a new deploy only updates its URL and label. llama-server answers requests for any model name.
+QWEN_ENTRY_ID = "kllm"
 
 
 def qwen_dir() -> Path:
@@ -25,15 +28,15 @@ def configure_qwen_code(url: str, api_key: str, model: str, ctx: int) -> bool:
     providers = settings.setdefault("modelProviders", {}).setdefault("openai", [])
     providers[:] = [p for p in providers if p.get("envKey") != KEY_NAME]  # one kllm server at a time
     providers.append({
-        "id": model,
-        "name": f"{model} (kllm)",
-        "description": "kllm: llama-server on Kaggle T4 x2",
+        "id": QWEN_ENTRY_ID,
+        "name": f"kllm · {model}",
+        "description": "kllm: llama-server on Kaggle T4 x2 (follows your latest deploy)",
         "envKey": KEY_NAME,
         "baseUrl": url,
         "generationConfig": {"timeout": 300000, "streamIdleTimeoutMs": 600000, "maxRetries": 1, "contextWindowSize": ctx},
     })
     settings.setdefault("security", {}).setdefault("auth", {})["selectedType"] = "openai"
-    settings.setdefault("model", {})["name"] = model
+    settings.setdefault("model", {})["name"] = QWEN_ENTRY_ID
     settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     return True
 
