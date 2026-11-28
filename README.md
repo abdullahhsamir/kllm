@@ -91,7 +91,7 @@ kllm then stays open on the live dashboard. Press `q` to leave it; the server ke
 | `kllm setup` | Add or update an account's Kaggle, Hugging Face and ngrok tokens |
 | `kllm up` | Deploy a model, then open the dashboard |
 | `kllm status` | URL, API key, model and time left, plus copy-paste settings |
-| `kllm down` | Stop the server (saves your GPU hours) |
+| `kllm down` | Stop the server (saves your GPU hours); also cancels a run still waiting for a GPU |
 | `kllm logs [-f]` | The Kaggle run's log, live with `-f`; llama-server's errors show as `[llama] ...` |
 | `kllm watch` | Open the dashboard |
 | `kllm account list \| add \| use \| remove` | Manage Kaggle accounts |
@@ -103,6 +103,9 @@ kllm up --repo unsloth/Qwen3.8-27B-GGUF --file Qwen3.8-27B-UD-Q4_K_XL.gguf --hou
 ```
 
 `--detach` exits once the server is ready, for scripts.
+
+If a run waits more than 5 minutes in Kaggle's GPU queue, `kllm up` cancels it and submits it again, up to
+twice. Change the wait with `--requeue-after MINUTES`, or turn it off with `--requeue-after 0`.
 
 ### Dashboard keys
 

@@ -54,6 +54,17 @@ def gpu_quota(api) -> dict | None:
     }
 
 
+def delete_notebook(api, kernel_ref: str) -> None:
+    """Delete kllm's notebook. The only API way to cancel a run that is still queued: Kaggle's cancel call
+    needs a session id that no API response contains. The next deploy recreates the notebook."""
+    from kagglesdk.kernels.types.kernels_api_service import ApiDeleteKernelRequest
+
+    request = ApiDeleteKernelRequest()
+    request.user_name, request.kernel_slug = kernel_ref.split("/")
+    with api.build_kaggle_client() as kaggle:
+        kaggle.kernels.kernels_api_client.delete_kernel(request)
+
+
 def username(api) -> str:
     return api.config_values[api.CONFIG_NAME_USER]
 

@@ -210,9 +210,39 @@ def _wait_until_stopped(api, kernel_ref: str, label: str, minutes: int = 10) -> 
     return False
 
 
-def _deploy(api, profile: config.Profile, repo: str, file: str, name: str, ctx: int, hours: float, llama_from: str) -> None:
+MAX_SUBMITS = 3  # the first submit plus two automatic resubmits
+
+
+def _wait_for_gpu(api, profile: config.Profile, steps, submit, requeue_after: float):
+    """Submit the run and wait until Kaggle gives it a GPU. If it waits in Kaggle's queue longer than
+    `requeue_after` minutes, cancel it and submit again (up to MAX_SUBMITS; 0 = never resubmit).
+    Returns (version, run, final status)."""
+    attempt = 1
+    version, run = submit()
+    steps.done("run", f"kllm-server version {version}")
+    steps.start("queue")
+    queued_at = time.monotonic()
+    while (state := kaggle_ops.status(api, f"{profile.kernel_ref}/{version}")) in ("QUEUED", "NEW_SCRIPT", "NONE"):
+        waited = time.monotonic() - queued_at
+        if requeue_after and waited >= requeue_after * 60 and attempt < MAX_SUBMITS:
+            attempt += 1
+            steps.detail["queue"] = ui.queue_hint(0, attempt, MAX_SUBMITS)
+            kaggle_ops.delete_notebook(api, profile.kernel_ref)  # the only way to cancel a queued run
+            time.sleep(5)
+            version, run = submit()
+            steps.detail["run"] = f"kllm-server, submitted {attempt} times"
+            queued_at = time.monotonic()
+            continue
+        steps.detail["queue"] = ui.queue_hint(waited, attempt, MAX_SUBMITS)
+        time.sleep(10)
+    return version, run, state
+
+
+def _deploy(
+    api, profile: config.Profile, repo: str, file: str, name: str, ctx: int, hours: float, llama_from: str,
+    requeue_after: float = 5,
+) -> None:
     steps = ui.Checklist()
-    deployed_at = time.time()
     with Live(steps, console=console, refresh_per_second=8, transient=False):
         steps.done("account", profile.kaggle_user)
 
@@ -228,20 +258,18 @@ def _deploy(api, profile: config.Profile, repo: str, file: str, name: str, ctx: 
         else:
             steps.done("tokens", "up to date")
 
-        steps.start("run")
-        nb = notebook.build(repo, file, name, ctx, deployed_at, profile.use_public_cache, llama_from, hf_ops.PUBLIC_CACHE_REPO)
-        version = kaggle_ops.start_run(api, profile.kaggle_user, nb, profile.dataset_ref, hours)
-        # Record the run now, so the dashboard knows it even if this screen is closed before the URL appears.
-        run = {"url": None, "model": name, "ctx": ctx, "version": version, "started": deployed_at, "hours": hours}
-        config.update_profile_state(profile.name, last_run=run)
-        steps.done("run", f"kllm-server version {version}")
-        run_ref = f"{profile.kernel_ref}/{version}"
+        def submit():
+            deployed_at = time.time()
+            nb = notebook.build(repo, file, name, ctx, deployed_at, profile.use_public_cache, llama_from, hf_ops.PUBLIC_CACHE_REPO)
+            version = kaggle_ops.start_run(api, profile.kaggle_user, nb, profile.dataset_ref, hours)
+            # Record the run now, so the dashboard knows it even if this screen is closed before the URL appears.
+            run = {"url": None, "model": name, "ctx": ctx, "version": version, "started": deployed_at, "hours": hours}
+            config.update_profile_state(profile.name, last_run=run)
+            return version, run
 
-        steps.start("queue")
-        queued_at = time.monotonic()
-        while (state := kaggle_ops.status(api, run_ref)) in ("QUEUED", "NEW_SCRIPT", "NONE"):
-            steps.detail["queue"] = ui.queue_hint(time.monotonic() - queued_at)
-            time.sleep(10)
+        steps.start("run")
+        version, run, state = _wait_for_gpu(api, profile, steps, submit, requeue_after)
+        run_ref = f"{profile.kernel_ref}/{version}"
         if state != "RUNNING":
             steps.fail("queue", f"the run ended with status {state}")
             raise RuntimeError(f"Kaggle stopped the run ({state}). See: kllm logs")
@@ -302,6 +330,7 @@ def up(
     ctx: Annotated[int, typer.Option(help="Context size in tokens. 0 = auto: the largest that fits the model and the GPUs.")] = AUTO_CONTEXT,
     hours: Annotated[float, typer.Option(help="Stop the run automatically after this many hours (Kaggle max 12).")] = 8.0,
     detach: Annotated[bool, typer.Option(help="Exit once the server is ready instead of opening the dashboard.")] = False,
+    requeue_after: Annotated[float, typer.Option(help="Minutes to wait in Kaggle's GPU queue before cancelling and resubmitting (0 = never).")] = 5.0,
     llama_from: Annotated[str, typer.Option(hidden=True, help="Where llama.cpp comes from: auto, public or build.")] = "auto",
 ):
     """Deploy a model, get its URL, then watch it on the live dashboard."""
@@ -323,10 +352,14 @@ def up(
             return
         if action == "Cancel":
             return
-        _request_stop(profile)
-        if not _wait_until_stopped(api, profile.kernel_ref, "Stopping the running server"):
-            raise TimeoutError("Kaggle is still closing the old run. Try again in a few minutes.")
-        ui.ok("Stopped.")
+        if kaggle_ops.status(api, profile.kernel_ref) in QUEUED:
+            if not _cancel_queued(api, profile, yes=False):
+                return
+        else:
+            _request_stop(profile)
+            if not _wait_until_stopped(api, profile.kernel_ref, "Stopping the running server"):
+                raise TimeoutError("Kaggle is still closing the old run. Try again in a few minutes.")
+            ui.ok("Stopped.")
 
     if repo and not file:
         file = _pick_file(repo, profile.hf_token).file
@@ -334,7 +367,7 @@ def up(
         repo, file = _pick_model(profile.hf_token)
 
     try:
-        _deploy(api, profile, repo, file, name or model_name_for(file), ctx, min(hours, 12), llama_from)
+        _deploy(api, profile, repo, file, name or model_name_for(file), ctx, min(hours, 12), llama_from, requeue_after)
     except KeyboardInterrupt:
         ui.warn("Stopped watching. The run keeps going on Kaggle: [bold]kllm[/] to reopen the dashboard, or [bold]kllm down[/].")
         raise typer.Exit(130)
@@ -368,13 +401,34 @@ def status():
     _show_connection(profile, last["url"], last["model"], last["ctx"], max(hours_left, 0))
 
 
+QUEUED = ("QUEUED", "NEW_SCRIPT")
+
+
+def _cancel_queued(api, profile: config.Profile, yes: bool) -> bool:
+    """Cancel a run that is still waiting for a GPU. Returns False if the user declined."""
+    if not yes and not _ask(questionary.confirm(
+        "The run is still waiting for a GPU. Cancelling it deletes kllm's notebook on Kaggle "
+        "(recreated on the next deploy; past run logs are lost). Cancel it?", default=True,
+    )):
+        return False
+    _request_stop(profile)  # in case it got a GPU in the meantime
+    kaggle_ops.delete_notebook(api, profile.kernel_ref)
+    config.update_profile_state(profile.name, last_run=None)
+    ui.ok("Queued run cancelled.")
+    return True
+
+
 @app.command()
-def down():
-    """Stop the server so it stops using your GPU hours."""
+def down(yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask before cancelling a queued run.")] = False):
+    """Stop the server so it stops using your GPU hours. Also cancels a run still waiting for a GPU."""
     profile = _profile()
     api = _connect(profile)
-    if kaggle_ops.status(api, profile.kernel_ref) not in kaggle_ops.ACTIVE:
+    state = kaggle_ops.status(api, profile.kernel_ref)
+    if state not in kaggle_ops.ACTIVE:
         console.print("No server running.")
+        return
+    if state in QUEUED:
+        _cancel_queued(api, profile, yes)
         return
     _request_stop(profile)
     ui.ok("Stop signal sent. The server shuts down within about 20 s, at any stage.")

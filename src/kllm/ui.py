@@ -193,11 +193,16 @@ def _ago(timestamp: float | None) -> str:
 QUEUE_HINT_AFTER = 120
 
 
-def queue_hint(waited_seconds: float) -> str:
-    """Shown once a run has waited a while for a GPU, so a long queue doesn't look like a hang."""
+def queue_hint(waited_seconds: float, attempt: int = 1, max_attempts: int = 1) -> str:
+    """Says the wait is on Kaggle's side, so a long queue doesn't look like kllm hanging."""
+    if attempt > 1 and waited_seconds < QUEUE_HINT_AFTER:
+        return f"Kaggle's GPU queue was slow, so kllm resubmitted the run (attempt {attempt} of {max_attempts})"
     if waited_seconds < QUEUE_HINT_AFTER:
         return ""
-    return "Kaggle's free GPUs are busy; the run keeps its place. Ctrl+C is safe: kllm reopens it."
+    hint = "Waiting on Kaggle: its free GPUs are busy. Ctrl+C is safe: kllm reopens the run."
+    if attempt < max_attempts:
+        hint += " kllm resubmits it if this goes on."
+    return hint
 
 
 def quota_text(quota: dict) -> Text:
