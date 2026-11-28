@@ -185,11 +185,22 @@ def _find_file(repo: str, file: str, token: str) -> hf_ops.GGUF:
     return match
 
 
-def _wait_until_stopped(api, kernel_ref: str, minutes: int = 4) -> bool:
-    for _ in range(minutes * 6):
-        if kaggle_ops.status(api, kernel_ref) not in kaggle_ops.ACTIVE:
-            return True
-        time.sleep(10)
+def _request_stop(profile: config.Profile) -> None:
+    hf_ops.request_stop(profile.hf_token, profile.cache_repo)
+    config.update_profile_state(profile.name, stop_requested_at=time.time())
+
+
+def _wait_until_stopped(api, kernel_ref: str, label: str, minutes: int = 10) -> bool:
+    """Wait for Kaggle to close the run, showing its status: the run itself ends within ~20 s of the
+    stop signal, but Kaggle then takes a few minutes to save and close it."""
+    start = time.monotonic()
+    with console.status(label) as spinner:
+        while time.monotonic() - start < minutes * 60:
+            state = kaggle_ops.status(api, kernel_ref)
+            if state not in kaggle_ops.ACTIVE:
+                return True
+            spinner.update(f"{label} · Kaggle: {state.lower()} · {ui.duration(time.monotonic() - start)}")
+            time.sleep(10)
     return False
 
 
@@ -214,6 +225,9 @@ def _deploy(api, profile: config.Profile, repo: str, file: str, name: str, ctx: 
         steps.start("run")
         nb = notebook.build(repo, file, name, ctx, deployed_at, profile.use_public_cache, llama_from, hf_ops.PUBLIC_CACHE_REPO)
         version = kaggle_ops.start_run(api, profile.kaggle_user, nb, profile.dataset_ref, hours)
+        # Record the run now, so the dashboard knows it even if this screen is closed before the URL appears.
+        run = {"url": None, "model": name, "ctx": ctx, "version": version, "started": deployed_at, "hours": hours}
+        config.update_profile_state(profile.name, last_run=run)
         steps.done("run", f"kllm-server version {version}")
         run_ref = f"{profile.kernel_ref}/{version}"
 
@@ -246,9 +260,7 @@ def _deploy(api, profile: config.Profile, repo: str, file: str, name: str, ctx: 
     if not info:
         raise RuntimeError("The URL was printed but the server doesn't answer. Check: kllm logs")
     model_id, served_ctx = info
-    config.update_profile_state(profile.name, last_run={
-        "url": url, "model": model_id, "ctx": served_ctx, "version": version, "started": deployed_at, "hours": hours,
-    })
+    config.update_profile_state(profile.name, last_run={**run, "url": url, "model": model_id, "ctx": served_ctx})
     config.remember_model(repo, file, ctx)
     _show_connection(profile, url, model_id, served_ctx, hours)
 
@@ -303,10 +315,9 @@ def up(
             return
         if action == "Cancel":
             return
-        hf_ops.request_stop(profile.hf_token, profile.cache_repo)
-        with console.status("Stopping the running server (it checks every 30 s)..."):
-            if not _wait_until_stopped(api, profile.kernel_ref):
-                raise TimeoutError("The old run hasn't stopped yet. Try again in a minute.")
+        _request_stop(profile)
+        if not _wait_until_stopped(api, profile.kernel_ref, "Stopping the running server"):
+            raise TimeoutError("Kaggle is still closing the old run. Try again in a few minutes.")
         ui.ok("Stopped.")
 
     if repo and not file:
@@ -328,12 +339,17 @@ def status():
     """Show whether the server runs, and how to connect to it."""
     profile = _profile()
     api = _connect(profile)
-    state = kaggle_ops.status(api, profile.kernel_ref)
-    last = config.profile_state(profile.name).get("last_run")
-    console.print(f"Account [bold]{profile.kaggle_user}[/] ([dim]{profile.name}[/]) · server: [bold]{state.lower()}[/]")
+    saved = config.profile_state(profile.name)
+    last = saved.get("last_run")
+    state = ui.display_status(kaggle_ops.status(api, profile.kernel_ref), last or {}, False, saved.get("stop_requested_at"))
+    label = ui.STATUS_STYLE.get(state, ("", "", state.lower()))[2]
+    console.print(f"Account [bold]{profile.kaggle_user}[/] ([dim]{profile.name}[/]) · server: [bold]{label}[/]")
     if state != "RUNNING" or not last:
-        if state not in kaggle_ops.ACTIVE:
+        if state not in kaggle_ops.ACTIVE and state != "STOPPING":
             console.print("No server running. Start one with [bold]kllm up[/].")
+        return
+    if not last.get("url"):
+        console.print("The server is still starting. Watch it with [bold]kllm[/].")
         return
     hours_left = last["hours"] - (time.time() - last["started"]) / 3600
     if not _server_info(last["url"], profile.api_key, tries=1):
@@ -349,13 +365,12 @@ def down():
     if kaggle_ops.status(api, profile.kernel_ref) not in kaggle_ops.ACTIVE:
         console.print("No server running.")
         return
-    hf_ops.request_stop(profile.hf_token, profile.cache_repo)
-    with console.status("Stopping (the server checks every 30 s)..."):
-        stopped = _wait_until_stopped(api, profile.kernel_ref)
-    if stopped:
+    _request_stop(profile)
+    ui.ok("Stop signal sent. The server shuts down within about 20 s, at any stage.")
+    if _wait_until_stopped(api, profile.kernel_ref, "Waiting for Kaggle to close the run"):
         ui.ok("Server stopped.")
     else:
-        ui.warn("Stop requested. A run still loading stops as soon as it's up; check with [bold]kllm status[/].")
+        ui.warn("Kaggle is still closing the run; it ends on its own. The dashboard shows it as stopping.")
 
 
 @app.command()
@@ -483,6 +498,14 @@ def _accounts_menu() -> None:
         account_remove(_ask(questionary.select("Remove which account?", choices=names)))
 
 
+def _adopt_url(profile: config.Profile, run: dict, url: str) -> None:
+    """The run's log shows a URL kllm hadn't saved (e.g. the deploy screen was closed early): save it and
+    point Qwen Code at it."""
+    run["url"] = url
+    config.update_profile_state(profile.name, last_run=run)
+    agents.configure_qwen_code(url, profile.api_key, run.get("model"), run.get("ctx") or DEFAULT_MODEL["ctx"])
+
+
 DASHBOARD_ACTIONS = {"u": "deploy", "d": "stop", "a": "accounts", "c": "connect", "l": "logs", "q": "quit", "\x03": "quit"}
 
 
@@ -492,12 +515,17 @@ def watch():
     message = ""
     while True:
         profile = _profile()
+        stop_requested_at = config.profile_state(profile.name).get("stop_requested_at")
         mon = Monitor(profile).start()
         action = None
         try:
             with KeyReader() as keys, Live(console=console, refresh_per_second=4, transient=True) as live:
                 while action is None:
-                    live.update(ui.dashboard(profile.name, profile.kaggle_user, mon.run, mon.get(), message))
+                    snap = mon.get()
+                    serving = snap.status == "RUNNING" and not snap.stopped
+                    if serving and snap.url and mon.run and snap.url != mon.run.get("url"):
+                        _adopt_url(profile, mon.run, snap.url)
+                    live.update(ui.dashboard(profile.name, profile.kaggle_user, mon.run, snap, message, stop_requested_at))
                     action = DASHBOARD_ACTIONS.get(keys.read(0.25) or "")
         finally:
             mon.stop()

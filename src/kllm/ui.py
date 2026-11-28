@@ -52,7 +52,7 @@ def error(message: str) -> None:
     console.print(f"[red]✖[/] {message}")
 
 
-def _duration(seconds: float) -> str:
+def duration(seconds: float) -> str:
     minutes, seconds = divmod(int(seconds), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
@@ -126,11 +126,11 @@ class Checklist:
             elapsed = ""
             if state == "running":
                 icon, label_style = self.spinner, "bold"
-                elapsed = _duration(now - self.started[key])
+                elapsed = duration(now - self.started[key])
             elif state == "done":
                 icon, label_style = Text("✔", style="green"), ""
                 if self.finished[key] - self.started[key] >= 1:
-                    elapsed = _duration(self.finished[key] - self.started[key])
+                    elapsed = duration(self.finished[key] - self.started[key])
             elif state == "failed":
                 icon, label_style = Text("✖", style="red"), "red"
             else:
@@ -163,7 +163,20 @@ STATUS_STYLE = {
     "CANCEL_ACKNOWLEDGED": ("●", "dim", "stopped"),
     "ERROR": ("●", "red", "failed (see logs)"),
     "NONE": ("○", "dim", "never deployed"),
+    "STOPPING": ("●", "yellow", "stopping · Kaggle is closing the run (takes a few minutes)"),
 }
+ACTIVE = ("RUNNING", "QUEUED", "NEW_SCRIPT", "CHECKING")
+
+
+def display_status(kaggle_status: str, run: dict, stopped_in_log: bool, stop_requested_at: float | None) -> str:
+    """Kaggle's status, corrected for stops: a stopped run keeps showing RUNNING while Kaggle closes it,
+    and one stopped mid-load ends as ERROR."""
+    stop_sent = stop_requested_at is not None and stop_requested_at > (run.get("started") or 0)
+    if kaggle_status in ACTIVE and (stopped_in_log or stop_sent):
+        return "STOPPING"
+    if kaggle_status == "ERROR" and stop_sent:
+        return "COMPLETE"
+    return kaggle_status
 KEYS_HELP = "[bold]u[/] deploy  [bold]d[/] stop  [bold]a[/] accounts  [bold]c[/] connect info  [bold]l[/] logs  [bold]q[/] quit"
 
 
@@ -174,13 +187,16 @@ def _bar(fraction: float, width: int = 20) -> Text:
 
 
 def _ago(timestamp: float | None) -> str:
-    return "" if timestamp is None else f"{_duration(time.time() - timestamp)} ago"
+    return "" if timestamp is None else f"{duration(time.time() - timestamp)} ago"
 
 
-def dashboard(profile_name: str, kaggle_user: str, run: dict, snap, message: str = "") -> Panel:
+def dashboard(
+    profile_name: str, kaggle_user: str, run: dict, snap, message: str = "", stop_requested_at: float | None = None
+) -> Panel:
     """The live home screen. `run` is the profile's last_run, `snap` a monitor.Snapshot."""
-    icon, color, label = STATUS_STYLE.get(snap.status, ("●", "white", snap.status.lower()))
-    running = snap.status == "RUNNING"
+    state = display_status(snap.status, run, snap.stopped, stop_requested_at)
+    icon, color, label = STATUS_STYLE.get(state, ("●", "white", state.lower()))
+    running = state == "RUNNING"
     table = Table.grid(padding=(0, 2))
     table.add_column(style=f"bold {ACCENT}", min_width=8)
     table.add_column()
@@ -188,16 +204,20 @@ def dashboard(profile_name: str, kaggle_user: str, run: dict, snap, message: str
     status = Text(f"{icon} {label}", style=f"bold {color}")
     if running and run.get("started"):
         left = run["hours"] - (time.time() - run["started"]) / 3600
-        status += Text(f"   up {_duration(time.time() - run['started'])} · stops in about {max(left, 0):.1f} h", style="dim")
+        status += Text(f"   up {duration(time.time() - run['started'])} · stops in about {max(left, 0):.1f} h", style="dim")
     table.add_row("Server", status)
 
-    if run and snap.status in ("RUNNING", "QUEUED", "NEW_SCRIPT", "CHECKING"):
+    if run and state in ACTIVE:
         table.add_row("Model", f"{run.get('model')} · {run.get('ctx') or 0:,} context")
-        url = Text(run.get("url", ""), style="bold")
-        if snap.url_ok:
-            url += Text(f"  ✔ answering · {snap.latency_ms} ms", style="green")
-        elif snap.url_ok is False:
-            url += Text("  ✖ not answering", style="red")
+        live_url = snap.url or run.get("url")
+        if live_url:
+            url = Text(live_url, style="bold")
+            if snap.url_ok:
+                url += Text(f"  ✔ answering · {snap.latency_ms} ms", style="green")
+            elif snap.url_ok is False:
+                url += Text("  ✖ not answering", style="red")
+        else:
+            url = Text("starting... (the URL appears once the model is loaded)", style="dim")
         table.add_row("URL", url)
 
     if running:
@@ -210,7 +230,7 @@ def dashboard(profile_name: str, kaggle_user: str, run: dict, snap, message: str
                 table.add_row(f"GPU {gpu['index']}", line)
             table.add_row("", Text(f"GPU stats {_ago(snap.gpus_at)}", style="dim"))
         else:
-            table.add_row("GPU", Text("waiting for stats (servers deployed before kllm 0.2 don't send them)", style="dim"))
+            table.add_row("GPU", Text("waiting for stats (they start once the server is ready)", style="dim"))
 
     if snap.error:
         table.add_row("", Text(snap.error, style="yellow"))

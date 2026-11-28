@@ -27,6 +27,8 @@ class Snapshot:
     latency_ms: int | None = None
     checked_at: float | None = None
     error: str | None = None
+    url: str | None = None  # from the run's own log, so it's never a stale saved URL
+    stopped: bool = False  # the run's log says it stopped (Kaggle may still show it running while it closes)
 
 
 class Monitor:
@@ -76,16 +78,26 @@ class Monitor:
                 for line in kaggle_ops.log_lines(api, self.profile.kernel_ref):
                     if self._stop.is_set():
                         return
-                    gpus = notebook.parse_gpus(line)
-                    if gpus:
-                        self._set(gpus=gpus, gpus_at=time.time())
+                    self.consume(line)
             except Exception:  # stream dropped; reconnect after a pause
                 pass
             self._stop.wait(10)
 
+    def consume(self, line: str) -> None:
+        """Take what the dashboard needs from one line of the run's log."""
+        gpus = notebook.parse_gpus(line)
+        if gpus:
+            self._set(gpus=gpus, gpus_at=time.time())
+        url = notebook.parse_url(line)
+        if url:
+            self._set(url=url)
+        stage = notebook.parse_stage(line)
+        if stage and stage[0] == "stopped":
+            self._set(stopped=True)
+
     def _check_url(self) -> None:
         while not self._stop.is_set():
-            url = self.run.get("url")
+            url = self.get().url or self.run.get("url")
             if url:
                 start = time.monotonic()
                 try:

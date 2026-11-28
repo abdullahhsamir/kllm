@@ -33,6 +33,48 @@ NGROK_DOMAIN = SECRETS.get('ngrok_domain')
 os.environ['HF_TOKEN'] = HF_TOKEN
 print('Tokens loaded.')"""
 
+STOP_WATCHER_CELL = """# Watch for `kllm down` from the start: a stop file newer than DEPLOYED_AT ends the run at any stage.
+import threading
+from huggingface_hub import HfApi, hf_hub_download
+
+api = HfApi(token=HF_TOKEN)
+CACHE_REPO = f"{api.whoami()['name']}/kaggle-llama-cache"
+api.create_repo(CACHE_REPO, private=True, exist_ok=True)
+READY = False  # the keep-alive cell sets this once the server is up
+STOP_CHECK_EVERY = 20
+
+
+def stop_requested():
+    try:
+        if not api.file_exists(CACHE_REPO, "kllm-stop.txt"):
+            return False
+        stop = hf_hub_download(CACHE_REPO, "kllm-stop.txt", force_download=True, local_dir=str(ROOT / "stop"))
+        return float(Path(stop).read_text().strip()) > DEPLOYED_AT
+    except Exception as e:  # a network blip must neither stop nor crash the run
+        print("stop check failed:", e, flush=True)
+        return False
+
+
+def stop_now():
+    print("[kllm] stage stopped", flush=True)
+    if globals().get("server") is not None:
+        server.terminate()
+    if not READY:
+        os._exit(0)  # still downloading or loading: end the run right away
+    # serving: the keep-alive loop sees the server exit and the notebook ends normally
+
+
+def watch_for_stop():
+    while True:
+        time.sleep(STOP_CHECK_EVERY)
+        if stop_requested():
+            stop_now()
+            return
+
+
+threading.Thread(target=watch_for_stop, daemon=True).start()
+print("Stop watcher on.")"""
+
 # How llama.cpp is built for Kaggle's T4s. Also printed in the public cache's README.
 CMAKE_FLAGS = [
     "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=75",
@@ -49,10 +91,7 @@ SERVER = BUILD / "bin" / "llama-server"
 
 # A binary built for one CUDA version won't load on another, so the CUDA version is part of the cache key.
 cuda_version = re.search(r"V(\\d+\\.\\d+\\.\\d+)", subprocess.check_output(["nvcc", "--version"], text=True)).group(1)
-CACHE_FILE = f"llama-server-cuda{cuda_version}-sm75.tar.gz"
-api = HfApi(token=HF_TOKEN)
-CACHE_REPO = f"{api.whoami()['name']}/kaggle-llama-cache"
-api.create_repo(CACHE_REPO, private=True, exist_ok=True)
+CACHE_FILE = f"llama-server-cuda{cuda_version}-sm75.tar.gz"  # api and CACHE_REPO come from the stop-watcher cell
 
 # Where llama.cpp comes from: your private cache, then kllm's public cache (checksum-verified), then a fresh build.
 sources = {"auto": ["private", "public", "build"], "public": ["public"], "build": ["build"]}[LLAMA_FROM]
@@ -151,30 +190,18 @@ tunnel = ngrok.connect(addr=PORT, proto="http", **options)
 BASE_URL = tunnel.public_url + "/v1"
 print("Base URL:", BASE_URL, flush=True)"""
 
-KEEP_ALIVE_CELL = """# Keep the server up until `kllm down` drops a newer stop file in the HF cache repo, or the run's time limit.
+KEEP_ALIVE_CELL = """# Serve until the stop watcher ends llama-server (`kllm down`) or the run hits its time limit.
 # Every 15 s, report GPU load for the kllm dashboard: "[kllm] gpu index,util%,mem_used_MiB,mem_total_MiB,temp_C | ..."
 print("[kllm] stage ready", flush=True)
+READY = True
 GPU_QUERY = ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"]
-tick = 0
 while server.poll() is None:
     time.sleep(15)
-    tick += 1
     try:
         rows = subprocess.check_output(GPU_QUERY, text=True).strip().splitlines()
         print("[kllm] gpu " + " | ".join(",".join(v.strip() for v in row.split(",")) for row in rows), flush=True)
     except Exception as e:  # stats are nice to have; never let them end the run
         print("gpu stats failed:", e)
-    if tick % 2:
-        continue  # check the stop file every 30 s
-    try:
-        if api.file_exists(CACHE_REPO, "kllm-stop.txt"):
-            stop = hf_hub_download(CACHE_REPO, "kllm-stop.txt", force_download=True, local_dir=str(ROOT / "stop"))
-            if float(Path(stop).read_text().strip()) > DEPLOYED_AT:
-                print("[kllm] stage stopped", flush=True)
-                break
-    except Exception as e:  # a network blip must not end the run
-        print("stop check failed:", e)
-server.terminate()
 ngrok.kill()"""
 
 
@@ -211,7 +238,9 @@ def build(
 ) -> str:
     """The notebook JSON for one deploy."""
     settings = settings_cell(repo, file, name, ctx, deployed_at, use_public_cache, llama_from, public_repo)
-    sources = [settings, SETUP_CELL, SECRETS_CELL, LLAMA_CELL, MODEL_CELL, SERVER_CELL, TUNNEL_CELL, KEEP_ALIVE_CELL]
+    sources = [
+        settings, SETUP_CELL, SECRETS_CELL, STOP_WATCHER_CELL, LLAMA_CELL, MODEL_CELL, SERVER_CELL, TUNNEL_CELL, KEEP_ALIVE_CELL
+    ]
     cells = [
         {
             "cell_type": "code",

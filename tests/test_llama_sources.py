@@ -81,7 +81,8 @@ class World:
 
         return {
             "ROOT": self.tmp / "root", "HF_TOKEN": "t", "os": os, "json": json, "Path": Path,
-            "subprocess": FakeSubprocess, "HfApi": FakeHfApi, "hf_hub_download": fake_download,
+            "subprocess": FakeSubprocess, "hf_hub_download": fake_download,
+            "api": FakeHfApi("t"), "CACHE_REPO": "me/kaggle-llama-cache",  # made by the stop-watcher cell
             "USE_PUBLIC_CACHE": use_public, "PUBLIC_CACHE_REPO": "kllm/public", "LLAMA_FROM": llama_from,
         }
 
