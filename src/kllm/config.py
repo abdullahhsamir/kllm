@@ -63,7 +63,11 @@ class Profile:
         }
 
     def secrets_hash(self) -> str:
-        return hashlib.sha256(json.dumps(self.notebook_secrets(), sort_keys=True).encode()).hexdigest()
+        """Covers where the secrets land, not only their content: pointing the profile at another
+        Kaggle account must count as "not uploaded", or kllm would trust a hash for a dataset the
+        new account has never had."""
+        payload = {"dataset_ref": self.dataset_ref, **self.notebook_secrets()}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
 def profile_names() -> list[str]:

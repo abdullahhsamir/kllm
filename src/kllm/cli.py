@@ -238,6 +238,16 @@ def _wait_for_gpu(api, profile: config.Profile, steps, submit, requeue_after: fl
     return version, run, state
 
 
+def _tokens_uploaded(api, profile: config.Profile) -> bool:
+    """Are the tokens both current locally and actually on Kaggle? The stored hash alone is not
+    enough: the dataset can be deleted by hand, and a stale hash would then claim "up to date"
+    forever while every run dies inside the notebook."""
+    return (
+        config.profile_state(profile.name).get("secrets_hash") == profile.secrets_hash()
+        and kaggle_ops.dataset_exists(api, profile.dataset_ref)
+    )
+
+
 def _deploy(
     api, profile: config.Profile, repo: str, file: str, name: str, ctx: int, hours: float, llama_from: str,
     requeue_after: float = 5,
@@ -251,7 +261,7 @@ def _deploy(
         steps.done("model", f"{file} · {gguf.gb:.1f} GB")
 
         steps.start("tokens")
-        if config.profile_state(profile.name).get("secrets_hash") != profile.secrets_hash():
+        if not _tokens_uploaded(api, profile):
             kaggle_ops.upload_secrets(api, profile.dataset_ref, profile.notebook_secrets())
             config.update_profile_state(profile.name, secrets_hash=profile.secrets_hash())
             steps.done("tokens", "uploaded to your private kllm-secrets dataset")
