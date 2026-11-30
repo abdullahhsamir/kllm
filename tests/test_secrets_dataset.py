@@ -54,3 +54,20 @@ def test_dataset_exists_retries_before_concluding_anything(monkeypatch):
     assert kaggle_ops.dataset_exists(api, "alice/kllm-secrets", tries=2) is False
     assert api.status_calls == 2
     assert kaggle_ops.dataset_exists(FakeApi("ready"), "alice/kllm-secrets") is True
+
+
+def test_a_matching_hash_is_not_enough_when_the_dataset_is_gone(monkeypatch):
+    """The bug from issue 1: the stored hash said the tokens were uploaded, the dataset had been
+    deleted by hand, and every run failed inside the notebook instead of being healed here."""
+    no_sleep(monkeypatch)
+    from kllm import cli, config
+
+    config.save_profile("personal", "alice", "alice-hf", "kg-token", "hf-token", "ngrok-token", None)
+    profile = config.load_profile()
+    config.update_profile_state("personal", secrets_hash=profile.secrets_hash())
+
+    assert cli._tokens_uploaded(FakeApi("ready"), profile) is True
+    assert cli._tokens_uploaded(FakeApi(requests.HTTPError("403")), profile) is False
+
+    config.update_profile_state("personal", secrets_hash="stale")
+    assert cli._tokens_uploaded(FakeApi("ready"), profile) is False
