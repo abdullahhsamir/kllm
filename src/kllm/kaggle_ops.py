@@ -84,25 +84,34 @@ def upload_secrets(api, dataset_ref: str, secrets: dict) -> None:
         Path(folder, SECRETS_FILE).write_text(json.dumps(secrets), encoding="utf-8")
         meta = {"title": DATASET_SLUG, "id": dataset_ref, "licenses": [{"name": "unknown"}]}
         Path(folder, "dataset-metadata.json").write_text(json.dumps(meta), encoding="utf-8")
-        if _dataset_exists(api, dataset_ref):
+        if dataset_exists(api, dataset_ref):
             result = api.dataset_create_version(folder, "kllm: tokens updated", quiet=True, delete_old_versions=True)
         else:
             result = api.dataset_create_new(folder, public=False, quiet=True)
     if getattr(result, "error", None):
         raise RuntimeError(f"Kaggle refused the kllm-secrets dataset: {result.error}")
     for _ in range(60):  # a new dataset version takes a little while to process
-        if api.dataset_status(dataset_ref) == "ready":
+        if _dataset_status(api, dataset_ref, tries=1) == "ready":
             return
         time.sleep(5)
     raise TimeoutError("The kllm-secrets dataset is still processing on Kaggle; try again in a minute.")
 
 
-def _dataset_exists(api, dataset_ref: str) -> bool:
-    try:
-        api.dataset_status(dataset_ref)
-        return True
-    except requests.HTTPError:
-        return False
+def _dataset_status(api, dataset_ref: str, tries: int = 3) -> str | None:
+    """The dataset's status, or None if Kaggle keeps refusing. A dataset answers 403 while it
+    propagates right after creation and after it was deleted, so one refusal proves nothing."""
+    for attempt in range(tries):
+        try:
+            return api.dataset_status(dataset_ref)
+        except requests.HTTPError:
+            if attempt == tries - 1:
+                return None
+            time.sleep(5)
+
+
+def dataset_exists(api, dataset_ref: str, tries: int = 3) -> bool:
+    """Does Kaggle still have this dataset? Retries, because a single 403 is ambiguous."""
+    return _dataset_status(api, dataset_ref, tries) is not None
 
 
 def start_run(api, user: str, notebook_json: str, dataset_ref: str, hours: float) -> int:
