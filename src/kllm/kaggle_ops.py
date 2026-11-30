@@ -116,6 +116,11 @@ def dataset_exists(api, dataset_ref: str, tries: int = 3) -> bool:
 
 def start_run(api, user: str, notebook_json: str, dataset_ref: str, hours: float) -> int:
     """Push the notebook as a new version of the private kllm-server notebook and run it on GPU T4 x2."""
+    if not dataset_exists(api, dataset_ref):
+        raise RuntimeError(
+            f"The {dataset_ref} dataset is missing on Kaggle, so the run would start without its tokens. "
+            "Run kllm up again to recreate it."
+        )
     with tempfile.TemporaryDirectory() as folder:
         Path(folder, f"{KERNEL_SLUG}.ipynb").write_text(notebook_json, encoding="utf-8")
         meta = {

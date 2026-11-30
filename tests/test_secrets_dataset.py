@@ -71,3 +71,15 @@ def test_a_matching_hash_is_not_enough_when_the_dataset_is_gone(monkeypatch):
 
     config.update_profile_state("personal", secrets_hash="stale")
     assert cli._tokens_uploaded(FakeApi("ready"), profile) is False
+
+
+def test_start_run_refuses_to_queue_a_run_without_its_dataset(monkeypatch):
+    """Kaggle drops a dataset_sources ref that does not exist instead of failing the push, so the
+    notebook starts with nothing mounted and errors deep inside the run. Fail before queueing."""
+    no_sleep(monkeypatch)
+    api = FakeApi(requests.HTTPError("403"))
+    pushed = []
+    api.kernels_push = lambda *a, **k: pushed.append(k) or SimpleNamespace(error=None, version_number=1)
+    with pytest.raises(RuntimeError, match="kllm up"):
+        kaggle_ops.start_run(api, "alice", "{}", "alice/kllm-secrets", 8.0)
+    assert pushed == []
