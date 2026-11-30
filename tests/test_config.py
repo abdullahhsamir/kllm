@@ -61,6 +61,14 @@ def test_profile_state_survives_profile_update():
     assert config.profile_state("personal")["last_run"]["url"] == "https://x/v1"
 
 
+def test_secrets_hash_changes_when_the_kaggle_account_changes():
+    first = save()  # alice
+    second = save(kaggle_user="bob")  # same tokens, different account
+    assert first.notebook_secrets() == second.notebook_secrets()
+    # the old hash would keep claiming the tokens are uploaded to a dataset that lives under bob
+    assert first.secrets_hash() != second.secrets_hash()
+
+
 def test_recent_models_dedupes_and_caps():
     for i in range(7):
         config.remember_model("repo", f"m{i}.gguf", 32768)
