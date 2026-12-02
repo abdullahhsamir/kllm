@@ -1,4 +1,5 @@
 import ast
+import builtins
 import json
 import re
 import types
@@ -65,6 +66,34 @@ def strata_cells() -> list[str]:
 def test_every_strata_cell_is_valid_python():
     for cell in strata_cells():
         ast.parse(cell)
+
+
+def test_every_name_a_strata_cell_reads_is_assigned_somewhere():
+    # The cells only run on Kaggle, so a name nobody assigns (ENGINE_VERSION was one) would only fail there.
+    nodes = [node for cell in strata_cells() for node in ast.walk(ast.parse(cell))]
+    bound = set(dir(builtins))
+    for node in nodes:
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.alias):
+            bound.add((node.asname or node.name).split(".")[0])
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+    read = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    assert read - bound == set()
+
+
+def test_the_engine_version_is_one_folder_name():
+    # drop_old_keys reads the model from strata/<version>/<model>/..., so the version must not add a "/".
+    engine = next(c for c in strata_cells() if "restore_cache" in c)
+    line = [line for line in engine.splitlines() if line.startswith("ENGINE_VERSION =")][0].split("  #")[0]
+    namespace = {"re": re, "ENGINE": "strata 0.4.2 (cuda 12.4/sm75)"}
+    exec(line, namespace)
+    assert re.fullmatch(r"[\w.-]+", namespace["ENGINE_VERSION"])
 
 
 def test_strata_reuses_every_other_cell_unchanged():

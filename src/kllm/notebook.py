@@ -262,8 +262,10 @@ if not STRATA:
     os.environ['PATH'] = '/root/.local/bin:' + os.environ.get('PATH', '')  # where the installer puts strata
     STRATA = shutil.which('strata')
 assert STRATA, 'strata is not on PATH after installing it.'
-print('[strata] engine ' + subprocess.check_output([STRATA, '--version'], text=True).strip(), flush=True)
+ENGINE = subprocess.check_output([STRATA, '--version'], text=True).strip()
+print('[strata] engine ' + ENGINE, flush=True)
 MAX_CACHE_GB = __MAX_CACHE_GB__
+ENGINE_VERSION = re.sub(r'[^\\w.-]+', '-', ENGINE)  # "strata 0.4.2" -> "strata-0.4.2": one folder name, no "/"
 MODEL_PART = f'{FAMILY}-{MODEL_ID}-sm75'  # one folder per model
 CACHE_KEY = f'strata/{ENGINE_VERSION}/{MODEL_PART}'  # a new engine version means new prepared files
 RAW = re.compile(__RAW_PATTERN__, re.I)  # names copied straight from the repo: re-downloading them is quicker than storing them
