@@ -177,7 +177,7 @@ def test_prepared_files_from_older_engine_versions_are_dropped():
 def test_the_cache_is_saved_in_the_background_after_serving():
     engine = next(c for c in strata_cells() if "restore_cache" in c)
     assert engine.index("[strata] data") < engine.index("save_cache, daemon")  # serving first, then a thread
-    assert "api.upload_large_folder" in engine and "os.symlink" in engine
+    assert "api.upload_folder" in engine and "os.symlink" in engine
     assert "except Exception" in engine  # a failed upload must never end the run
     assert "MAX_CACHE_GB" in engine  # a free HF account only gets 100 GB of private storage
 

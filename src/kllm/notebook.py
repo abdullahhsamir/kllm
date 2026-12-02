@@ -21,7 +21,7 @@ PORT = 8000
 gpus = subprocess.check_output(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'], text=True).strip().splitlines()
 assert len(gpus) == 2 and all('T4' in gpu for gpu in gpus), f'Expected GPU T4 x2, got {gpus}'
 assert shutil.which('nvcc') and shutil.which('cmake') and shutil.which('git'), 'nvcc, cmake and git are required.'
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'huggingface_hub', 'pyngrok', 'requests'], check=True)"""
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'huggingface_hub>=2.5,<3', 'pyngrok>=9,<10', 'requests'], check=True)"""
 
 SECRETS_CELL = """found = list(Path('/kaggle/input').rglob('kllm-secrets.json'))
 assert found, 'The kllm-secrets dataset is not attached to this notebook.'
@@ -211,12 +211,20 @@ SERVER_CELL = _SERVER_CELL.replace("__SERVER_ARGS_SNIPPET__", SERVER_ARGS_SNIPPE
 
 TUNNEL_CELL = """print("[kllm] stage tunnel", flush=True)
 from pyngrok import ngrok
+from pyngrok.exception import PyngrokError
 
 ngrok.set_auth_token(NGROK_TOKEN)
 check = requests.get(LOCAL_URL + "/v1/models", headers={"Authorization": "Bearer invalid-test-key"}, timeout=10)
 assert check.status_code in (401, 403), "The server accepted a wrong API key; refusing to expose it."
-options = {"domain": NGROK_DOMAIN} if NGROK_DOMAIN else {}
-tunnel = ngrok.connect(addr=PORT, proto="http", **options)
+try:
+    # pyngrok 9 speaks ngrok's v3 endpoints API, which takes a fixed domain as `url` (it refuses `domain`).
+    tunnel = ngrok.connect(addr=PORT, proto="http", **({"url": "https://" + NGROK_DOMAIN} if NGROK_DOMAIN else {}))
+except PyngrokError as e:
+    if not NGROK_DOMAIN:
+        raise
+    # The model took many minutes to load: a domain ngrok won't give must not throw that away.
+    print(f"[kllm] ngrok refused your domain {NGROK_DOMAIN}, so this run uses a random URL: {e}", flush=True)
+    tunnel = ngrok.connect(addr=PORT, proto="http")
 BASE_URL = tunnel.public_url + "/v1"
 print("Base URL:", BASE_URL, flush=True)"""
 
@@ -399,7 +407,8 @@ def save_cache():
         os.symlink(str(p), str(link))
     print(f'[strata] cache uploading {total:.1f} GB ({len(files)} files)', flush=True)
     try:
-        api.upload_large_folder(repo_id=CACHE_REPO, folder_path=str(stage))
+        # huggingface_hub 2.x: upload_folder streams, splits big folders into several commits and resumes.
+        api.upload_folder(repo_id=CACHE_REPO, folder_path=str(stage), commit_message='kllm: Strata prepared files')
         print(f'[strata] cache uploaded {total:.1f} GB in {time.time() - started:.0f} s', flush=True)
         drop_old_keys()
     except Exception as e:

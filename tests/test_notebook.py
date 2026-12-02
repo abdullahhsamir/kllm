@@ -8,6 +8,18 @@ def build():
     return json.loads(notebook.build("bartowski/Some-GGUF", 'we"ird.gguf', "some-model", 16384, 1795800000.5))
 
 
+def test_every_hf_call_in_the_notebook_exists_in_the_huggingface_hub_it_installs():
+    # huggingface_hub 2.x dropped upload_large_folder, so every Strata cache upload failed on Kaggle unnoticed.
+    from huggingface_hub import HfApi
+
+    cells = (notebook.STOP_WATCHER_CELL, notebook.LLAMA_CELL, notebook.STRATA_CELL)
+    used = {node.attr for cell in cells for node in ast.walk(ast.parse(cell))
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "api"}
+    assert "upload_folder" in used
+    assert [name for name in sorted(used) if not hasattr(HfApi, name)] == []
+    assert "'huggingface_hub>=2.5,<3'" in notebook.SETUP_CELL  # the major these tests run against
+
+
 def test_every_cell_is_valid_python():
     for cell in build()["cells"]:
         ast.parse("".join(cell["source"]))

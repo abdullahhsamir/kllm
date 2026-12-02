@@ -55,6 +55,17 @@ def model_name_for(file: str) -> str:
 # ---------------------------------------------------------------- setup & accounts
 
 
+def _bare_domain(text: str) -> str:
+    """The hostname alone, so a pasted https://name.ngrok-free.app/ works too."""
+    return text.strip().removeprefix("https://").removeprefix("http://").rstrip("/")
+
+
+def _ngrok_domain_problem(text: str) -> bool | str:
+    """questionary's validate: True, or what to tell the user. ngrok needs the full domain, not just a name."""
+    domain = _bare_domain(text)
+    return not domain or "." in domain or "Enter the full domain from dashboard.ngrok.com → Domains, e.g. name.ngrok-free.app"
+
+
 def _ask_token(label: str, current: str | None, check):
     """Ask for a token until `check(token)` passes; Enter keeps the current one. Returns (token, check result)."""
     while True:
@@ -92,10 +103,11 @@ def setup(
 
     console.print(f"\n[bold]3/3 ngrok[/]  dashboard.ngrok.com → [{ui.ACCENT}]Your Authtoken[/]")
     ngrok_token, _ = _ask_token("ngrok authtoken", existing and existing.ngrok_token, lambda t: None)
-    ngrok_domain = _ask(questionary.text(
+    ngrok_domain = _bare_domain(_ask(questionary.text(
         "ngrok static domain, so your URL never changes (optional, Enter to skip):",
         default=(existing and existing.ngrok_domain) or "",
-    )).strip() or None
+        validate=_ngrok_domain_problem,
+    ))) or None
     ui.warn("ngrok tokens can't be checked from here; a wrong one shows up when the tunnel opens.")
 
     # The prebuilt llama.cpp from kllm's public cache is the default; --own-llama opts out.
@@ -683,15 +695,24 @@ def _adopt_url(profile: config.Profile, run: dict, url: str) -> None:
 
 def _settings_menu() -> None:
     """Settings kllm can change: which apps it points at its server by itself."""
-    chosen_now = config.connected_apps()
-    choices = []
-    for app_id, (name, installed, _) in agents.APPS.items():
-        found = installed()
-        note = "found on this PC" if found else "not installed"
-        choices.append(questionary.Choice(f"{name}  ·  {note}", value=app_id, disabled=None if found else note, checked=app_id in chosen_now))
-    apps = _ask(questionary.checkbox(
-        "Apps kllm sets up automatically after every deploy (space to switch one, Enter to confirm):", choices=choices
-    ))
+    chosen = set(config.connected_apps())
+    picked = None
+    while True:  # Enter switches the app under the cursor; a checkbox's Enter saved without it
+        choices = []
+        for app_id, (name, installed, _) in agents.APPS.items():
+            found = installed()
+            note = "found on this PC" if found else "not installed"
+            mark = "●" if app_id in chosen else "○"
+            choices.append(questionary.Choice(f"{mark} {name}  ·  {note}", value=app_id, disabled=None if found else note))
+        choices += [questionary.Separator(), questionary.Choice("Done", value="done")]
+        picked = _ask(questionary.select(
+            "Apps kllm sets up automatically after every deploy (Enter switches one on or off, then pick Done):",
+            choices=choices, default=picked,
+        ))
+        if picked == "done":
+            break
+        chosen ^= {picked}
+    apps = [app_id for app_id in agents.APPS if app_id in chosen]
     config.set_connected_apps(apps)
     if apps:
         ui.ok(f"kllm will set up: {', '.join(agents.label(a) for a in apps)}")
