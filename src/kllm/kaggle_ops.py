@@ -146,9 +146,11 @@ def start_run(api, user: str, notebook_json: str, dataset_ref: str, hours: float
 
 
 def log_lines(api, kernel_ref: str):
-    """Yield the run's log lines live. The stream replays from the start after a dropped connection."""
+    """Yield the run's log lines live, until the run ends. Kaggle drops a quiet stream every few minutes and a
+    closed stream looks the same as a finished run, so only Kaggle's status ends this. The stream replays from
+    the start after a reconnect; lines already seen are skipped."""
     seen = 0
-    for _ in range(5):
+    while True:
         try:
             with contextlib.closing(api.kernels_logs_stream(kernel_ref)) as events:
                 for index, event in enumerate(events):
@@ -156,9 +158,14 @@ def log_lines(api, kernel_ref: str):
                         continue
                     seen = index + 1
                     yield event.get("data") or ""
-            return
         except requests.RequestException:
-            time.sleep(5)
+            pass
+        try:
+            if status(api, kernel_ref) not in ACTIVE:
+                return
+        except requests.RequestException:
+            pass  # your own network blipped; that says nothing about the run, so keep following it
+        time.sleep(5)
 
 
 def full_log(api, kernel_ref: str) -> str:
@@ -169,12 +176,16 @@ def full_log(api, kernel_ref: str) -> str:
 def recent_log(api, kernel_ref: str, seconds: float = 8, keep: int = 40) -> list[str]:
     """Last lines of a running session's live log, read for a few seconds (the stream replays from the start)."""
     lines: collections.deque[str] = collections.deque(maxlen=keep)
+    done = threading.Event()
 
     def read():
         for line in log_lines(api, kernel_ref):
+            if done.is_set():  # log_lines follows until the run ends; this reader only wanted a few seconds
+                return
             lines.append(line.rstrip("\n"))
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     reader.join(seconds)
+    done.set()
     return list(lines)

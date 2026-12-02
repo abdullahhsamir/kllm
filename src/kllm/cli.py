@@ -318,31 +318,55 @@ def _deploy(
             steps.fail("queue", f"the run ended with status {state}")
             raise RuntimeError(f"Kaggle stopped the run ({state}). See: kllm logs")
         steps.done("queue", "")
+        url = _follow_start(api, run_ref, steps)
 
-        url = None
-        for line in kaggle_ops.log_lines(api, run_ref):
-            stage = notebook.parse_stage(line)
-            if stage and stage[0] in steps.keys:
-                steps.advance_to(*stage)
-            url = notebook.parse_url(line)
-            if url:
-                steps.advance_to("tunnel")
-                steps.done("tunnel", url)
-                break
-        if not url:
-            steps.fail(steps.current() or "setup", "the run stopped; log below")
+    _connect_to_server(api, profile, run_ref, run, url, hours)
+    config.remember_model(repo, file, ctx, engine)
 
+
+def _follow_start(api, run_ref: str, steps: ui.Checklist) -> str | None:
+    """Tick the steps off as the run's log reaches them. Returns the URL, or None if the run ended first."""
+    for line in kaggle_ops.log_lines(api, run_ref):
+        stage = notebook.parse_stage(line)
+        if stage and stage[0] in steps.keys:
+            steps.advance_to(*stage)
+        url = notebook.parse_url(line)
+        if url:
+            steps.advance_to("tunnel")
+            steps.done("tunnel", url)
+            return url
+    steps.fail(steps.current() or "setup", "the run stopped; log below")
+    return None
+
+
+def _connect_to_server(api, profile: config.Profile, run_ref: str, run: dict, url: str | None, hours_left: float | None) -> None:
+    """Save the server's URL, show how to connect and set up the apps; or show why the run ended first."""
     if not url:
         console.print("[dim]" + "\n".join(kaggle_ops.full_log(api, run_ref).splitlines()[-40:]) + "[/]")
         raise RuntimeError("The run ended before the server came up (see the log above).")
-
     info = _server_info(url, profile.api_key)
     if not info:
         raise RuntimeError("The URL was printed but the server doesn't answer. Check: kllm logs")
     model_id, served_ctx = info
     config.update_profile_state(profile.name, last_run={**run, "url": url, "model": model_id, "ctx": served_ctx})
-    config.remember_model(repo, file, ctx, engine)
-    _show_connection(profile, url, model_id, served_ctx, hours, engine)
+    _show_connection(profile, url, model_id, served_ctx, hours_left, run.get("engine", strata.LLAMA))
+
+
+def _reconnect(api, profile: config.Profile) -> None:
+    """Follow the run already on Kaggle: its log replays from the start, so the steps catch up to where it is now."""
+    run = config.profile_state(profile.name).get("last_run") or {}
+    steps = ui.Checklist()
+    for key in ("model", "tokens", strata.LLAMA if run.get("engine") == strata.STRATA else strata.STRATA):
+        steps.skip(key)
+    with Live(steps, console=console, refresh_per_second=8, transient=False):
+        steps.done("account", profile.kaggle_user)
+        steps.done("run", f"reconnected to {run.get('model') or 'the running server'}")
+        steps.start("queue")
+        url = _follow_start(api, profile.kernel_ref, steps)
+    hours_left = None
+    if run.get("hours") and run.get("started"):
+        hours_left = max(run["hours"] - (time.time() - run["started"]) / 3600, 0)
+    _connect_to_server(api, profile, profile.kernel_ref, run, url, hours_left)
 
 
 def _server_info(url: str, api_key: str, tries: int = 12) -> tuple[str, int] | None:
@@ -397,12 +421,10 @@ def up(
         last = config.profile_state(profile.name).get("last_run") or {}
         action = _ask(questionary.select(
             f"A server is already running ({last.get('model', 'unknown model')}). What now?",
-            choices=["Show its connection info", "Stop it and deploy another model", "Cancel"],
+            choices=["Reconnect to it", "Stop it and deploy another model", "Cancel"],
         ))
-        if action == "Show its connection info":
-            status()
-            if not detach:
-                watch()
+        if action == "Reconnect to it":
+            reconnect(detach=detach)
             return
         if action == "Cancel":
             return
@@ -425,7 +447,29 @@ def up(
         default_name = strata.name_for(strata.find_repo(repo)) if engine == strata.STRATA else model_name_for(file)
         _deploy(api, profile, repo, file, name or default_name, ctx, min(hours, 12), llama_from, engine, requeue_after)
     except KeyboardInterrupt:
-        ui.warn("Stopped watching. The run keeps going on Kaggle: [bold]kllm[/] to reopen the dashboard, or [bold]kllm down[/].")
+        ui.warn(STOPPED_WATCHING)
+        raise typer.Exit(130)
+    if not detach:
+        watch()
+
+
+STOPPED_WATCHING = "Stopped watching. The run keeps going on Kaggle: [bold]kllm reconnect[/] to follow it again, or [bold]kllm down[/]."
+
+
+@app.command()
+def reconnect(detach: Annotated[bool, typer.Option(help="Exit once the server is ready instead of opening the dashboard.")] = False):
+    """Reconnect to the server already running on Kaggle: follow its start, then show its URL and set up your apps."""
+    profile = _profile()
+    api = _connect(profile)
+    saved = config.profile_state(profile.name)
+    state = ui.display_status(kaggle_ops.status(api, profile.kernel_ref), saved.get("last_run") or {}, False, saved.get("stop_requested_at"))
+    if state not in kaggle_ops.ACTIVE:
+        console.print("The server is stopping." if state == "STOPPING" else "No server running. Start one with [bold]kllm up[/].")
+        return
+    try:
+        _reconnect(api, profile)
+    except KeyboardInterrupt:
+        ui.warn(STOPPED_WATCHING)
         raise typer.Exit(130)
     if not detach:
         watch()
@@ -449,7 +493,7 @@ def status():
             console.print("No server running. Start one with [bold]kllm up[/].")
         return
     if not last.get("url"):
-        console.print("The server is still starting. Watch it with [bold]kllm[/].")
+        console.print("The server is still starting. Follow it with [bold]kllm reconnect[/].")
         return
     hours_left = last["hours"] - (time.time() - last["started"]) / 3600
     if not _server_info(last["url"], profile.api_key, tries=1):

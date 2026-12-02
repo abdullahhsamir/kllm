@@ -90,6 +90,7 @@ kllm then stays open on the live dashboard. Press `q` to leave it; the server ke
 | `kllm` | Home screen: logo and live dashboard (runs setup on first use) |
 | `kllm setup` | Add or update an account's Kaggle, Hugging Face and ngrok tokens |
 | `kllm up` | Deploy a model, then open the dashboard |
+| `kllm reconnect` | Pick up the server already running on Kaggle (e.g. after a closed terminal): its progress, then its URL, and your apps set up |
 | `kllm status` | URL, API key, model and time left, plus copy-paste settings |
 | `kllm settings` | Choose which apps kllm sets up automatically |
 | `kllm down` | Stop the server (saves your GPU hours); also cancels a run still waiting for a GPU |

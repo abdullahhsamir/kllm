@@ -132,6 +132,30 @@ def test_strata_announces_its_stages_once_and_skips_progress_spam():
         assert re.search(notebook.STRATA_PROGRESS, spam, re.I)
 
 
+def test_download_progress_reaches_the_cli_every_30_seconds():
+    cell = next(c for c in strata_cells() if "def relay" in c)
+    printed, clock = [], [0.0]
+    namespace = {"re": re, "time": types.SimpleNamespace(monotonic=lambda: clock[0]),
+                 "print": lambda text, flush=False: printed.append(text)}
+    exec(cell[cell.index("_STAGES = "):cell.index("def launch_args")], namespace)
+    for at, line in (
+        (0, "Downloading the model files: 1.9 of 58.4 GB"),
+        (10, "Downloading the model files: 9.0 of 58.4 GB"),  # too soon after the last one
+        (31, "Downloading the model files: 20.4 of 58.4 GB"),
+        (35, "Packing the experts into one file"),  # a new kind of line shows right away
+        (40, "Starting the engine"),
+        (75, "Downloading the model files: 58.4 of 58.4 GB"),  # never step back to a finished stage
+    ):
+        clock[0] = at
+        namespace["relay"](line)
+    assert printed == [
+        "[kllm] stage download Downloading the model files: 1.9 of 58.4 GB",
+        "[kllm] stage download Downloading the model files: 20.4 of 58.4 GB",
+        "[kllm] stage download Packing the experts into one file",
+        "[kllm] stage server Starting the engine",
+    ]
+
+
 def test_the_data_folder_is_listed_for_the_cache():
     source = next(cell for cell in strata_cells() if "class StrataServer" in cell)
     assert "[strata] data" in source and "DATA.rglob" in source

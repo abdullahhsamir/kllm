@@ -293,22 +293,28 @@ restore_cache()
 
 _STAGES = __STAGES__
 _PROGRESS = re.compile(__PROGRESS__, re.I)
-done_stages, shown = set(), set()
+announced, shown = [], set()
+last_marker = {'at': 0.0, 'kind': ''}
 
 
 def relay(line):
     line = line.rstrip()
     if not line:
         return
+    kind = re.sub(r'\\d+(\\.\\d+)?', '#', line)[:60]  # the line without its numbers
     for pattern, stage in _STAGES:
         if re.search(pattern, line, re.I):
-            if stage not in done_stages:
-                done_stages.add(stage)
+            if stage in announced and stage != announced[-1]:
+                return  # never step back to a finished stage
+            # Repeats keep the CLI's progress current: every new kind of line, and the same kind every 30 s.
+            if stage not in announced or kind != last_marker['kind'] or time.monotonic() - last_marker['at'] >= 30:
+                if stage not in announced:
+                    announced.append(stage)
+                last_marker.update(at=time.monotonic(), kind=kind)
                 print(f'[kllm] stage {stage} ' + line[:60], flush=True)
             return
     if _PROGRESS.search(line):
-        kind = re.sub(r'\\d+(\\.\\d+)?', '#', line)[:60]  # one line per kind of progress, or the log floods
-        if kind in shown:
+        if kind in shown:  # one line per kind of progress, or the log floods
             return
         shown.add(kind)
     print('[strata] ' + line[:300], flush=True)
