@@ -19,6 +19,7 @@ class StrataModel:
     note: str
     repos: tuple[str, ...] = ()  # Hugging Face repos whose files this entry runs
     retry_context: str = "128k"  # the context tried when the one above never starts serving
+    raw: str = ""  # file names copied straight from the repo: Strata prepared the others, so only those are cached
 
 
 # Add a model: copy its `strata launch --family X --model Y` line and its Hugging Face repo from Strata's
@@ -33,6 +34,8 @@ STRATA_MODELS = [
         context="256k",
         note="best for coding; tested on Kaggle 2× T4",
         repos=("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF",),
+        # The repo's own two GGUF parts (checked from its file list); confirm against a real [strata] data listing.
+        raw="Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M",
     ),
 ]
 

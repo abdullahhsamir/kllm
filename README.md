@@ -196,7 +196,8 @@ model's dense weights on the GPUs, caches the most-used experts in GPU memory an
 Pick it in the model menu (**Big model with Strata…**), or type its repo
 `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` under *Another model from Hugging Face…* — kllm routes it
 to Strata by itself. The first start spends about 30 minutes downloading the engine and the model and preparing the
-files once; later starts are quicker. Like any kllm run, it needs Kaggle's internet (engine and model download) and
+files once; kllm then keeps those prepared files in your private HF repo, so the next start skips that work and comes
+up in about 12–18 minutes. Like any kllm run, it needs Kaggle's internet (engine and model download) and
 GPU T4 x2. Only models kllm has actually run on Kaggle are listed, so if your model isn't here, choose a quant that
 fits instead.
 
@@ -207,6 +208,7 @@ fits instead.
 | Your tokens | `~/.kllm/credentials.json` on your PC, and the private Kaggle dataset `kllm-secrets` |
 | The model server | Your private Kaggle notebook `kllm-server`; only reachable with your API key |
 | llama.cpp builds | Your private HF repo `<you>/kaggle-llama-cache` |
+| Strata's prepared files | The same repo, under `strata/<engine version>/<model>/` (older versions are dropped for you) |
 
 The public llama.cpp cache ([abdullah0x0/kllm-llama-server](https://huggingface.co/abdullah0x0/kllm-llama-server))
 is used by default and checksum-verified before use. To build your own instead, run `kllm setup --own-llama`.

@@ -165,12 +165,15 @@ def configure_claude_code(url: str, api_key: str, model: str, _ctx: int, _engine
         return False
     path = claude_settings_path()
     _backup(path)
+    # API_TIMEOUT_MS only covers waiting for headers; API_FORCE_IDLE_TIMEOUT stops the 5 minute pause limit from
+    # killing a request while a long prompt is still being read by a slow server.
     _save(path, {"env": {
         "ANTHROPIC_BASE_URL": url.removesuffix("/v1"),
         "ANTHROPIC_AUTH_TOKEN": api_key,
         "ANTHROPIC_MODEL": ENTRY_ID,
         "ANTHROPIC_DEFAULT_HAIKU_MODEL": ENTRY_ID,
         "API_TIMEOUT_MS": "600000",
+        "API_FORCE_IDLE_TIMEOUT": "0",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     }})
     return True

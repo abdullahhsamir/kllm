@@ -235,6 +235,9 @@ while server.poll() is None:
 ngrok.kill()"""
 
 
+# A free Hugging Face account has 100 GB of private storage in total, shared with your llama.cpp builds.
+MAX_CACHE_GB = 60
+NO_RAW_FILES = r"(?!)"  # a regex that never matches: used when a model has no repo files to skip
 # Strata prints its own progress; kllm turns the milestones into stage markers and relays the rest as "[strata] ...".
 STRATA_STAGES = [
     (r"downloading the model files", "download"),
@@ -260,6 +263,31 @@ if not STRATA:
     STRATA = shutil.which('strata')
 assert STRATA, 'strata is not on PATH after installing it.'
 print('[strata] engine ' + subprocess.check_output([STRATA, '--version'], text=True).strip(), flush=True)
+MAX_CACHE_GB = __MAX_CACHE_GB__
+MODEL_PART = f'{FAMILY}-{MODEL_ID}-sm75'  # one folder per model
+CACHE_KEY = f'strata/{ENGINE_VERSION}/{MODEL_PART}'  # a new engine version means new prepared files
+RAW = re.compile(__RAW_PATTERN__, re.I)  # names copied straight from the repo: re-downloading them is quicker than storing them
+
+
+def prepared(path):
+    return not RAW.search(str(path.relative_to(DATA)))
+
+
+def restore_cache():
+    # Strata looks for its prepared files where it left them, so the file check, the expert packing and the draft
+    # layer run once per engine version and model instead of once per run.
+    files = [f for f in api.list_repo_files(CACHE_REPO) if f.startswith(CACHE_KEY + '/')]
+    if not files:
+        print('[kllm] stage strata your cache has no prepared files yet (first run does the work)', flush=True)
+        return
+    print(f'[kllm] stage strata restoring prepared files from your cache ({len(files)} files)', flush=True)
+    for name in files:
+        target = DATA / name[len(CACHE_KEY) + 1:]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(hf_hub_download(repo_id=CACHE_REPO, filename=name, local_dir=str(ROOT / 'cache')), str(target))
+
+
+restore_cache()
 
 _STAGES = __STAGES__
 _PROGRESS = re.compile(__PROGRESS__, re.I)
@@ -328,7 +356,49 @@ if not wait_serving(2):
 assert wait_serving(15), f'Strata never served at {CONTEXT} context (see the [strata] lines above).'
 
 for path in sorted((p for p in DATA.rglob('*') if p.is_file()), key=lambda p: p.stat().st_size, reverse=True):
-    print(f'[strata] data {path.stat().st_size / 1e9:7.2f} GB {path}', flush=True)  # phase 3 caches these files
+    print(f'[strata] data {path.stat().st_size / 1e9:7.2f} GB {path}', flush=True)  # the cache saves the prepared ones
+
+
+def drop_old_keys():
+    # Prepared files only work with the engine that made them, so older version folders are dead weight on your quota.
+    stale = [f for f in api.list_repo_files(CACHE_REPO)
+             if f.startswith('strata/') and f.split('/')[2] == MODEL_PART and not f.startswith(CACHE_KEY + '/')]
+    if not stale:
+        return
+    for f in stale:
+        api.delete_file(repo_id=CACHE_REPO, path_in_repo=f, commit_message='kllm: prepared files for one engine version only')
+    print(f'[strata] cache dropped {len(stale)} files from older Strata versions', flush=True)
+
+
+def save_cache():
+    # Runs in a thread, so the URL appears while your cache fills; a failed upload must never end the run.
+    files = [p for p in DATA.rglob('*') if p.is_file() and prepared(p)]
+    total = sum(p.stat().st_size for p in files) / 1e9
+    if not files:
+        print('[strata] cache nothing prepared to cache', flush=True)
+        return
+    if total > MAX_CACHE_GB:
+        print(f'[strata] cache skipped: {total:.1f} GB would eat your 100 GB private quota, and every engine version '
+              'is a fresh copy. Upgrade at huggingface.co/settings/billing if you want it cached.', flush=True)
+        return
+    started = time.time()
+    stage = ROOT / 'cache-stage'
+    for p in files:
+        link = stage / CACHE_KEY / p.relative_to(DATA)  # symlinks, so staging the upload costs no disk
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        os.symlink(str(p), str(link))
+    print(f'[strata] cache uploading {total:.1f} GB ({len(files)} files)', flush=True)
+    try:
+        api.upload_large_folder(repo_id=CACHE_REPO, folder_path=str(stage))
+        print(f'[strata] cache uploaded {total:.1f} GB in {time.time() - started:.0f} s', flush=True)
+        drop_old_keys()
+    except Exception as e:
+        print(f'[strata] cache update failed (the run keeps going): {e}', flush=True)
+
+
+threading.Thread(target=save_cache, daemon=True).start()
 
 
 class StrataServer:  # stands in for llama-server's Popen in the tunnel, keep-alive and stop cells
@@ -348,7 +418,8 @@ class StrataServer:  # stands in for llama-server's Popen in the tunnel, keep-al
 server = StrataServer()
 LOCAL_URL = f'http://127.0.0.1:{PORT}'
 print(f'{MODEL_NAME} is serving.')"""
-STRATA_CELL = _STRATA_CELL.replace("__STAGES__", json.dumps(STRATA_STAGES)).replace("__PROGRESS__", repr(STRATA_PROGRESS))
+STRATA_CELL = (_STRATA_CELL.replace("__STAGES__", json.dumps(STRATA_STAGES)).replace("__PROGRESS__", repr(STRATA_PROGRESS))
+               .replace("__MAX_CACHE_GB__", json.dumps(MAX_CACHE_GB)))
 
 
 def strata_settings_cell(family: str, model: str, name: str, context: str, retry_context: str, deployed_at: float) -> str:
@@ -426,14 +497,16 @@ def build(
     ])
 
 
-def build_strata(family: str, model: str, name: str, context: str, retry_context: str, deployed_at: float) -> str:
+def build_strata(family: str, model: str, name: str, context: str, retry_context: str, deployed_at: float, raw: str = "") -> str:
     """The notebook JSON for a Strata run: same cells, its own engine cell instead of llama.cpp + model + server.
 
     STRATA_CELL ends by defining PORT's LOCAL_URL and a `server` object, so the tunnel, keep-alive and stop cells
-    work unchanged.
+    work unchanged. `raw` names the repo's own files, which are downloaded again rather than stored in your cache.
     """
+    skip = "|".join(p for p in (raw, "mmproj") if p) or NO_RAW_FILES  # re-downloading those is cheaper than storing them
+    cell = STRATA_CELL.replace("__RAW_PATTERN__", json.dumps(skip))
     return _to_notebook([strata_settings_cell(family, model, name, context, retry_context, deployed_at),
-                        SETUP_CELL, SECRETS_CELL, STOP_WATCHER_CELL, STRATA_CELL, TUNNEL_CELL, KEEP_ALIVE_CELL])
+                        SETUP_CELL, SECRETS_CELL, STOP_WATCHER_CELL, cell, TUNNEL_CELL, KEEP_ALIVE_CELL])
 
 
 def parse_stage(line: str) -> tuple[str, str] | None:

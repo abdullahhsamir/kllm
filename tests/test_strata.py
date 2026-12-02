@@ -51,12 +51,14 @@ def test_a_big_file_outside_the_catalog_says_why_it_is_disabled(monkeypatch):
     choices = menu_for(monkeypatch, "unsloth/Qwen3.8-27B-GGUF", files)
     disabled = [c for c in choices if c.disabled]
     assert [c.value.file for c in disabled] == ["model-Q8_0.gguf"]
-    assert disabled[0].disabled == "too big for 2× T4, and Strata doesn't support it"
+    assert disabled[0].disabled == "too big for 2× T4, and kllm's Strata list doesn't have it"
 
 
 def strata_cells() -> list[str]:
+    entry = strata.STRATA_MODELS[0]
     return ["".join(cell["source"]) for cell in json.loads(
-        notebook.build_strata("coder", "IQ1_M", "qwen3.8-flash-next-coder-iq1_m", "256k", "128k", 1795800000.5)
+        notebook.build_strata(entry.family, entry.model, "qwen3.8-flash-next-coder-iq1_m", entry.context,
+                             entry.retry_context, 1795800000.5, entry.raw)
     )["cells"]]
 
 
@@ -104,6 +106,39 @@ def test_strata_announces_its_stages_once_and_skips_progress_spam():
 def test_the_data_folder_is_listed_for_the_cache():
     source = next(cell for cell in strata_cells() if "class StrataServer" in cell)
     assert "[strata] data" in source and "DATA.rglob" in source
+
+
+def test_prepared_files_are_restored_before_launching():
+    engine = next(c for c in strata_cells() if "restore_cache" in c)
+    assert "CACHE_KEY = f'strata/{ENGINE_VERSION}/{MODEL_PART}'" in engine  # a new engine version means a new folder
+    assert engine.index("restore_cache()") < engine.index("launch(CONTEXT)")
+
+
+def test_prepared_files_from_older_engine_versions_are_dropped():
+    # Otherwise every Strata update leaves another copy of tens of GB on your 100 GB private quota.
+    engine = next(c for c in strata_cells() if "restore_cache" in c)
+    assert "MODEL_PART = f'{FAMILY}-{MODEL_ID}-sm75'" in engine
+    assert "def drop_old_keys():" in engine and "api.delete_file" in engine
+
+
+def test_the_cache_is_saved_in_the_background_after_serving():
+    engine = next(c for c in strata_cells() if "restore_cache" in c)
+    assert engine.index("[strata] data") < engine.index("save_cache, daemon")  # serving first, then a thread
+    assert "api.upload_large_folder" in engine and "os.symlink" in engine
+    assert "except Exception" in engine  # a failed upload must never end the run
+    assert "MAX_CACHE_GB" in engine  # a free HF account only gets 100 GB of private storage
+
+
+def test_the_repo_s_own_files_are_not_cached():
+    engine = next(c for c in strata_cells() if "restore_cache" in c)
+    pattern = [line for line in engine.splitlines() if line.startswith("RAW = re.compile")][0].split("  #")[0]
+    namespace = {"re": re}
+    exec(pattern, namespace)
+    search = namespace["RAW"].search
+    assert search("Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf")  # 58.4 GB raw weights: HF serves them faster
+    assert search("mmproj-Qwen3.8-Flash-Next-BF16.gguf")  # the picture reader, not used with --vision off
+    assert search("experts-packed.bin") is None  # the ~4 min packing result: worth caching
+    assert search("draft/mtp-draft-layer.bin") is None  # the ~8 min draft layer: worth caching
 
 
 def test_the_server_stand_in_matches_the_tunnel_and_keep_alive_cells():

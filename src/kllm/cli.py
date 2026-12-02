@@ -168,7 +168,7 @@ def _pick_file(repo: str, token: str) -> hf_ops.GGUF:
         if entry and not f.fits:
             choices.append(questionary.Choice(f"{label}  → runs with Strata", value=f))
             continue
-        reason = "split into parts" if f.is_split else None if f.fits else "too big for 2× T4, and Strata doesn't support it"
+        reason = "split into parts" if f.is_split else None if f.fits else "too big for 2× T4, and kllm's Strata list doesn't have it"
         choices.append(questionary.Choice(label, value=f, disabled=reason))
     if all(c.disabled for c in choices):
         raise ValueError(f"No file in {repo} fits on 2× T4 (max {hf_ops.MAX_MODEL_GB} GB). Try a smaller model.")
@@ -302,7 +302,7 @@ def _deploy(
             deployed_at = time.time()
             if engine == strata.STRATA:
                 entry = strata.find_repo(repo)
-                nb = notebook.build_strata(entry.family, entry.model, name, entry.context, entry.retry_context, deployed_at)
+                nb = notebook.build_strata(entry.family, entry.model, name, entry.context, entry.retry_context, deployed_at, entry.raw)
             else:
                 nb = notebook.build(repo, file, name, ctx, deployed_at, profile.use_public_cache, llama_from, hf_ops.PUBLIC_CACHE_REPO)
             version = kaggle_ops.start_run(api, profile.kaggle_user, nb, profile.dataset_ref, hours)

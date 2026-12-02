@@ -137,6 +137,7 @@ def test_claude_code_writes_its_own_settings_file(isolated_home, monkeypatch):
     written = json.loads((isolated_home / "kllm" / "claude-settings.json").read_text())
     assert written["env"]["ANTHROPIC_BASE_URL"] == "https://x.ngrok-free.app"  # no /v1 for the Anthropic API
     assert written["env"]["ANTHROPIC_MODEL"] == written["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "kllm"
+    assert written["env"]["API_FORCE_IDLE_TIMEOUT"] == "0"  # a long prompt can be silent for minutes
 
 
 def test_configure_apps_skips_apps_that_are_not_installed(isolated_home, monkeypatch):
