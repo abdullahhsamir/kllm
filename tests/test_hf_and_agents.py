@@ -69,6 +69,90 @@ def test_qwen_code_setup_skipped_when_not_installed():
     assert agents.configure_qwen_code("https://u/v1", "k", "m", 8192) is False
 
 
+def test_qwen_code_backs_up_its_settings_once(isolated_home):
+    qwen = isolated_home / ".qwen"
+    qwen.mkdir()
+    (qwen / "settings.json").write_text('{"theme": "keep"}')
+    agents.configure_qwen_code("https://a/v1", "k1", "m", 8192)
+    agents.configure_qwen_code("https://b/v1", "k2", "m", 8192)
+    backup = qwen / "settings.json.bak-kllm"
+    assert json.loads(backup.read_text()) == {"theme": "keep"}  # what the file held before kllm's first change
+
+
+def test_pi_gets_one_kllm_provider_that_follows_deploys(isolated_home):
+    folder = isolated_home / ".pi" / "agent"
+    folder.mkdir(parents=True)
+    (folder / "models.json").write_text(json.dumps({"providers": {"mine": {"baseUrl": "https://theirs/v1"}}}))
+    (folder / "settings.json").write_text(json.dumps({"packages": ["my-plugin"]}))
+    assert agents.configure_pi("https://first.ngrok-free.app/v1", "k1", "qwen3.8", 32768, "llama")
+    agents.configure_pi("https://second.ngrok-free.app/v1", "k2", "big-coder", 262144, "strata")
+
+    models = json.loads((folder / "models.json").read_text())
+    assert list(models["providers"]) == ["mine", "kllm"]  # one kllm entry, the user's own provider intact
+    entry = models["providers"]["kllm"]
+    assert entry["baseUrl"] == "https://second.ngrok-free.app/v1" and entry["apiKey"] == "k2"
+    assert entry["compat"]["thinkingFormat"] == "openai"  # Strata reads reasoning_effort
+    assert len(entry["models"]) == 1 and entry["models"][0]["contextWindow"] == 262144
+    assert models["providers"]["mine"] == {"baseUrl": "https://theirs/v1"}
+
+    settings = json.loads((folder / "settings.json").read_text())
+    assert settings["defaultProvider"] == settings["defaultModel"] == "kllm"
+    assert settings["packages"] == ["my-plugin"]
+
+
+def test_pi_thinking_format_follows_the_engine(isolated_home):
+    (isolated_home / ".pi" / "agent").mkdir(parents=True)
+    models_path = isolated_home / ".pi" / "agent" / "models.json"
+    for engine, expected in (("llama", "qwen-chat-template"), ("strata", "openai")):
+        agents.configure_pi("https://u/v1", "k", "m", 8192, engine)
+        entry = json.loads(models_path.read_text())["providers"]["kllm"]
+        assert entry["compat"]["thinkingFormat"] == expected  # Strata reads reasoning_effort, llama.cpp the chat template
+
+
+def test_opencode_config_is_created_then_updated(isolated_home, monkeypatch):
+    monkeypatch.setattr(agents.shutil, "which", lambda name: "C:/fake/opencode" if name == "opencode" else None)
+    path = isolated_home / ".config" / "opencode" / "opencode.json"
+    assert agents.configure_opencode("https://first.ngrok-free.app/v1", "k1", "qwen3.8", 32768, "llama")
+    created = json.loads(path.read_text())
+    assert created["$schema"] == "https://opencode.ai/config.json" and created["model"] == "kllm/kllm"
+
+    data = json.loads(path.read_text())
+    data["provider"]["mine"] = {"npm": "@ai-sdk/anthropic"}
+    path.write_text(json.dumps(data))
+    agents.configure_opencode("https://second.ngrok-free.app/v1", "k2", "big-coder", 262144, "llama")
+    data = json.loads(path.read_text())
+    assert sorted(data["provider"]) == ["kllm", "mine"]
+    assert data["provider"]["kllm"]["options"]["baseURL"] == "https://second.ngrok-free.app/v1"
+    assert data["provider"]["kllm"]["models"]["kllm"]["limit"] == {"context": 262144, "output": 32768}
+    assert data["provider"]["mine"] == {"npm": "@ai-sdk/anthropic"}
+
+
+def test_claude_code_writes_its_own_settings_file(isolated_home, monkeypatch):
+    monkeypatch.setattr(agents.shutil, "which", lambda name: "C:/fake/claude" if name == "claude" else None)
+    own = isolated_home / ".claude" / "settings.json"
+    own.parent.mkdir()
+    own.write_text('{"model": "opus"}')
+    assert agents.configure_claude_code("https://x.ngrok-free.app/v1", "k1", "qwen3.8", 32768, "llama")
+    assert own.read_text() == '{"model": "opus"}'  # never hijack the user's real Claude Code
+    written = json.loads((isolated_home / "kllm" / "claude-settings.json").read_text())
+    assert written["env"]["ANTHROPIC_BASE_URL"] == "https://x.ngrok-free.app"  # no /v1 for the Anthropic API
+    assert written["env"]["ANTHROPIC_MODEL"] == written["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "kllm"
+
+
+def test_configure_apps_skips_apps_that_are_not_installed(isolated_home, monkeypatch):
+    monkeypatch.setattr(agents.shutil, "which", lambda name: None)  # this PC may really have claude or opencode
+    (isolated_home / ".qwen").mkdir()
+    set_up, why = agents.configure_apps(["qwen", "pi", "claude"], "https://u/v1", "k", "m", 8192, "llama")
+    assert set_up == ["qwen"]
+    assert why == {"claude": "not installed on this PC", "pi": "not installed on this PC"}
+
+
+def test_snippets_drop_claude_when_kllm_set_it_up():
+    s = agents.snippets("https://u.ngrok-free.app/v1", "kllm-key", "gemma", claude_app=True)
+    assert "Claude Code (PowerShell)" not in s
+    assert "Python (openai package)" in s
+
+
 def test_snippets_use_the_right_urls():
     s = agents.snippets("https://u.ngrok-free.app/v1", "kllm-key", "gemma")
     claude = s["Claude Code (PowerShell)"]

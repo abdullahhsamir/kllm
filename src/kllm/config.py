@@ -151,6 +151,17 @@ def update_profile_state(name: str, **values) -> None:
     _write(CONFIG_FILE, config)
 
 
+def connected_apps() -> list[str]:
+    """Which apps kllm sets up by itself after a deploy. No key means the old behaviour: Qwen Code only."""
+    return _read(CONFIG_FILE).get("apps", ["qwen"])
+
+
+def set_connected_apps(apps: list[str]) -> None:
+    config = _read(CONFIG_FILE)
+    config["apps"] = apps
+    _write(CONFIG_FILE, config)
+
+
 def recent_models() -> list[dict]:
     return _read(CONFIG_FILE).get("recent_models", [])
 

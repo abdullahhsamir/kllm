@@ -38,7 +38,7 @@ Qwen Code, Claude Code, Cline, Open WebUI or your own code. No GPU, no cloud bil
 - **Any GGUF model**: browse a Hugging Face repo's files with their sizes; files too big for 2× T4 are greyed out.
 - **Fast restarts**: llama.cpp is compiled once and cached, so every deploy after the first skips the build.
 - **Multiple accounts**: one profile per Kaggle account, switch with a key press.
-- **Works with your tools**: Qwen Code is configured automatically; ready-to-paste settings for everything else.
+- **Works with your tools**: kllm sets up the apps you choose (Qwen Code, pi coding agent, OpenCode, Claude Code); ready-to-paste settings for everything else.
 - **Private by default**: your tokens stay on your PC and in private resources on your own accounts.
 
 ## Quick start
@@ -91,6 +91,7 @@ kllm then stays open on the live dashboard. Press `q` to leave it; the server ke
 | `kllm setup` | Add or update an account's Kaggle, Hugging Face and ngrok tokens |
 | `kllm up` | Deploy a model, then open the dashboard |
 | `kllm status` | URL, API key, model and time left, plus copy-paste settings |
+| `kllm settings` | Choose which apps kllm sets up automatically |
 | `kllm down` | Stop the server (saves your GPU hours); also cancels a run still waiting for a GPU |
 | `kllm logs [-f]` | The Kaggle run's log, live with `-f`; llama-server's errors show as `[llama] ...` |
 | `kllm watch` | Open the dashboard |
@@ -115,6 +116,7 @@ twice. Change the wait with `--requeue-after MINUTES`, or turn it off with `--re
 | `d` | Stop the server |
 | `a` | Accounts: switch, add, edit tokens, remove |
 | `c` | Connection info and copy-paste settings |
+| `s` | Settings: choose which apps kllm sets up |
 | `l` | Last lines of the live log |
 | `q` | Leave the dashboard (the server keeps running) |
 
@@ -122,7 +124,8 @@ twice. Change the wait with `--requeue-after MINUTES`, or turn it off with `--re
 
 The server speaks both the **OpenAI** (`/v1/chat/completions`) and **Anthropic** (`/v1/messages`) APIs.
 
-**Qwen Code** is set up automatically after every deploy. Just run `qwen`.
+**Qwen Code, pi coding agent, OpenCode and Claude Code** are set up automatically after every deploy — the ones
+you chose in `kllm settings` (Qwen Code alone by default, so nothing changes for existing users).
 
 **Cline, Roo Code, Continue, Open WebUI, …** choose an *OpenAI-compatible* provider and enter:
 
@@ -133,6 +136,9 @@ Model    : the model name kllm shows
 ```
 
 **Claude Code**
+
+Chosen in `kllm settings`? kllm writes its own `~/.kllm/claude-settings.json` (never your `~/.claude`) and tells
+you to run `claude --settings "<that path>"`. Otherwise set it yourself:
 
 ```powershell
 $env:ANTHROPIC_BASE_URL="https://xxxx.ngrok-free.app"; $env:ANTHROPIC_AUTH_TOKEN="kllm-…"; $env:ANTHROPIC_MODEL="<model>"; claude

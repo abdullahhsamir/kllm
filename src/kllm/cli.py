@@ -324,12 +324,22 @@ def _server_info(url: str, api_key: str, tries: int = 12) -> tuple[str, int] | N
     return None
 
 
-def _show_connection(profile: config.Profile, url: str, model: str, ctx: int, hours_left: float | None) -> None:
+def _report_apps(set_up: list[str], why: dict[str, str]) -> None:
+    """Say which apps kllm pointed at the server, and why the others weren't."""
+    if set_up:
+        ui.ok(f"Set up for this server: {', '.join(agents.label(a) for a in set_up)}. Start them in any project folder.")
+    if "claude" in set_up:
+        ui.ok(f'Start Claude Code with [bold]claude --settings "{agents.claude_settings_path()}"[/]')
+    for app_id, reason in why.items():
+        ui.warn(f"{agents.label(app_id)}: {reason}")
+
+
+def _show_connection(profile: config.Profile, url: str, model: str, ctx: int, hours_left: float | None, engine: str = "llama") -> None:
     console.print()
     console.print(ui.connection_panel(profile.kaggle_user, url, profile.api_key, model, ctx, hours_left))
-    console.print(ui.snippets_panel(agents.snippets(url, profile.api_key, model)))
-    if agents.configure_qwen_code(url, profile.api_key, model, ctx):
-        ui.ok("Qwen Code is set up for this server: run [bold]qwen[/] in any project folder.")
+    set_up, why = agents.configure_apps(config.connected_apps(), url, profile.api_key, model, ctx, engine)
+    console.print(ui.snippets_panel(agents.snippets(url, profile.api_key, model, claude_app="claude" in set_up)))
+    _report_apps(set_up, why)
 
 
 @app.command()
@@ -446,6 +456,12 @@ def down(yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask before
         ui.ok("Server stopped.")
     else:
         ui.warn("Kaggle is still closing the run; it ends on its own. The dashboard shows it as stopping.")
+
+
+@app.command()
+def settings():
+    """Choose which apps kllm sets up automatically: Claude Code, OpenCode, Qwen Code, pi coding agent."""
+    _settings_menu()
 
 
 @app.command()
@@ -575,22 +591,48 @@ def _accounts_menu() -> None:
 
 def _adopt_url(profile: config.Profile, run: dict, url: str) -> None:
     """The run's log shows a URL kllm hadn't saved (e.g. the deploy screen was closed early): save it and
-    point Qwen Code at it."""
+    point the apps kllm manages at it."""
     run["url"] = url
     info = _server_info(url, profile.api_key, tries=1)  # the real model name and (auto-sized) context
     if info:
         run["model"], run["ctx"] = info
     config.update_profile_state(profile.name, last_run=run)
     if run.get("ctx"):
-        agents.configure_qwen_code(url, profile.api_key, run["model"], run["ctx"])
+        agents.configure_apps(config.connected_apps(), url, profile.api_key, run["model"], run["ctx"], run.get("engine", "llama"))
 
 
-DASHBOARD_ACTIONS = {"u": "deploy", "d": "stop", "a": "accounts", "c": "connect", "l": "logs", "q": "quit", "\x03": "quit"}
+def _settings_menu() -> None:
+    """Settings kllm can change: which apps it points at its server by itself."""
+    chosen_now = config.connected_apps()
+    choices = []
+    for app_id, (name, installed, _) in agents.APPS.items():
+        found = installed()
+        note = "found on this PC" if found else "not installed"
+        choices.append(questionary.Choice(f"{name}  ·  {note}", value=app_id, disabled=None if found else note, checked=app_id in chosen_now))
+    apps = _ask(questionary.checkbox(
+        "Apps kllm sets up automatically after every deploy (space to switch one, Enter to confirm):", choices=choices
+    ))
+    config.set_connected_apps(apps)
+    if apps:
+        ui.ok(f"kllm will set up: {', '.join(agents.label(a) for a in apps)}")
+    else:
+        ui.warn("kllm will not touch any app's config; the copy-paste snippets stay available.")
+
+    profile = config.load_profile()
+    last = config.profile_state(profile.name).get("last_run") or {} if profile else {}
+    if not last.get("url") or not last.get("ctx"):
+        return
+    console.print(f"[dim]A server is running: {last.get('model', 'unknown model')} at {last['url']}[/]")
+    if _ask(questionary.confirm("Set them up for the running server now?", default=False)):
+        _report_apps(*agents.configure_apps(apps, last["url"], profile.api_key, last["model"], last["ctx"], last.get("engine", "llama")))
+
+
+DASHBOARD_ACTIONS = {"u": "deploy", "d": "stop", "a": "accounts", "c": "connect", "l": "logs", "s": "settings", "q": "quit", "\x03": "quit"}
 
 
 @app.command()
 def watch():
-    """Live dashboard: server status, GPU usage, URL health. Keys: u d a c l q."""
+    """Live dashboard: server status, GPU usage, URL health. Keys: u d a c l s q."""
     message = ""
     while True:
         profile = _profile()
@@ -621,6 +663,8 @@ def watch():
                 _accounts_menu()
             elif action == "connect":
                 status()
+            elif action == "settings":
+                _settings_menu()
             elif action == "logs":
                 logs()
         except typer.Exit:

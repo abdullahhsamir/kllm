@@ -69,6 +69,17 @@ def test_secrets_hash_changes_when_the_kaggle_account_changes():
     assert first.secrets_hash() != second.secrets_hash()
 
 
+def test_connected_apps_defaults_to_qwen_only():
+    assert config.connected_apps() == ["qwen"]
+
+
+def test_connected_apps_round_trip_saves_the_choice():
+    config.set_connected_apps(["qwen", "pi"])
+    assert config.connected_apps() == ["qwen", "pi"]
+    config.set_connected_apps([])  # an empty list is a choice, not the default
+    assert config.connected_apps() == []
+
+
 def test_recent_models_dedupes_and_caps():
     for i in range(7):
         config.remember_model("repo", f"m{i}.gguf", 32768)

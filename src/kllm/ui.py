@@ -177,7 +177,7 @@ def display_status(kaggle_status: str, run: dict, stopped_in_log: bool, stop_req
     if kaggle_status == "ERROR" and stop_sent:
         return "COMPLETE"
     return kaggle_status
-KEYS_HELP = "[bold]u[/] deploy  [bold]d[/] stop  [bold]a[/] accounts  [bold]c[/] connect info  [bold]l[/] logs  [bold]q[/] quit"
+KEYS_HELP = "[bold]u[/] deploy  [bold]d[/] stop  [bold]a[/] accounts  [bold]c[/] connect info  [bold]l[/] logs  [bold]s[/] settings  [bold]q[/] quit"
 
 
 def _bar(fraction: float, width: int = 20) -> Text:
