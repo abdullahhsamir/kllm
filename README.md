@@ -179,10 +179,26 @@ flowchart LR
 
 - **Format**: single-file GGUF (repos usually end in `-GGUF`, e.g. from `unsloth` or `bartowski`).
 - **Size**: up to about **26 GB**, since 2× T4 = 30 GB of GPU memory and the context needs the rest.
-  For a 27B–32B model, `Q4_K_M` / `Q4_K_XL` is the sweet spot.
+  For a 27B–32B model, `Q4_K_M` / `Q4_K_XL` is the sweet spot. Bigger than that: see [Big models (Strata)](#big-models-strata).
 - **For coding agents**: pick an *instruct* model whose chat template supports tool calling.
 - **Context**: automatic by default. llama.cpp picks the largest context that fits the model and the GPUs' free
   memory (never below 16K, which agents like Qwen Code need for their instructions). Pin a size with `--ctx 32768`.
+
+### Big models (Strata)
+
+A model over 26 GB can still run: kllm then uses [Strata](https://github.com/Niko1221/Strata), which keeps the
+model's dense weights on the GPUs, caches the most-used experts in GPU memory and leaves the rest in RAM or on disk.
+
+| Model | Download | Context | First start | Speed once running |
+|---|---|---|---|---|
+| **Qwen3.8 Flash-Next Coder IQ1_M** | 58.4 GB | 256k | about 30 min | 27–34 tok/s writing, about 150 tok/s reading |
+
+Pick it in the model menu (**Big model with Strata…**), or type its repo
+`ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` under *Another model from Hugging Face…* — kllm routes it
+to Strata by itself. The first start spends about 30 minutes downloading the engine and the model and preparing the
+files once; later starts are quicker. Like any kllm run, it needs Kaggle's internet (engine and model download) and
+GPU T4 x2. Only models kllm has actually run on Kaggle are listed, so if your model isn't here, choose a quant that
+fits instead.
 
 ## Security and privacy
 

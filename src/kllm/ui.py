@@ -68,6 +68,7 @@ class Checklist:
         ("run", "Run started"),
         ("queue", "Waiting for a GPU"),
         ("setup", "Preparing the GPU machine"),
+        ("strata", "Strata engine"),
         ("llama", "llama.cpp"),
         ("download", "Downloading model"),
         ("server", "Loading model on the GPUs"),
@@ -82,6 +83,13 @@ class Checklist:
         self.started: dict[str, float] = {}
         self.finished: dict[str, float] = {}
         self.spinner = Spinner("dots", style=ACCENT)
+
+    def skip(self, key: str) -> None:
+        """Drop a step this run never reaches: llama.cpp or Strata, whichever isn't the engine."""
+        if key in self.keys:
+            self.keys.remove(key)
+            for state in (self.state, self.detail, self.started, self.finished):
+                state.pop(key, None)
 
     def start(self, key: str, detail: str = "") -> None:
         self.state[key] = "running"

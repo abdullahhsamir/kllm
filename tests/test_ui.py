@@ -15,6 +15,18 @@ def test_checklist_advance_marks_earlier_steps_done():
     assert steps.current() == "download"
 
 
+def test_checklist_skips_the_engine_this_run_does_not_use():
+    steps = ui.Checklist()
+    steps.skip("llama")
+    assert "llama" not in steps.keys and "strata" in steps.keys
+    steps.done("account", "alice")
+    steps.start("setup")
+    steps.advance_to("download")
+    assert steps.state["strata"] == "done" and steps.current() == "download"
+    text = render(steps)
+    assert "Strata engine" in text and "llama.cpp" not in text  # the skipped row disappears
+
+
 def render(renderable) -> str:
     console = Console(record=True, width=120)
     console.print(renderable)

@@ -10,7 +10,7 @@ from huggingface_hub.errors import HfHubHTTPError
 from rich.live import Live
 from rich.text import Text
 
-from . import agents, config, hf_ops, kaggle_ops, notebook, ui
+from . import agents, config, hf_ops, kaggle_ops, notebook, strata, ui
 from .monitor import KeyReader, Monitor
 from .ui import console
 
@@ -161,21 +161,43 @@ def account_remove(name: Annotated[str, typer.Argument(help="Profile to delete f
 def _pick_file(repo: str, token: str) -> hf_ops.GGUF:
     with console.status(f"Listing {repo}..."):
         files = hf_ops.list_gguf(repo, token)
+    entry = strata.find_repo(repo)  # a catalog model: Strata fetches these files itself
     choices = []
     for f in files:
         label = f"{f.file}  ({f.gb:.1f} GB)"
-        reason = "split into parts" if f.is_split else None if f.fits else "too big for 2× T4"
+        if entry and not f.fits:
+            choices.append(questionary.Choice(f"{label}  → runs with Strata", value=f))
+            continue
+        reason = "split into parts" if f.is_split else None if f.fits else "too big for 2× T4, and Strata doesn't support it"
         choices.append(questionary.Choice(label, value=f, disabled=reason))
     if all(c.disabled for c in choices):
         raise ValueError(f"No file in {repo} fits on 2× T4 (max {hf_ops.MAX_MODEL_GB} GB). Try a smaller model.")
     return _ask(questionary.select("Which file? (Q4_K_M is a good default)", choices=choices))
 
 
+def _engine(repo: str) -> str:
+    """Which engine runs a choice: Strata only for a catalog model too big for llama.cpp on 2× T4."""
+    entry = strata.find_repo(repo)
+    return strata.STRATA if entry and entry.gb > hf_ops.MAX_MODEL_GB else strata.LLAMA
+
+
 def _pick_model(token: str) -> tuple[str, str]:
     recent = config.recent_models() or [DEFAULT_MODEL]
-    choices = [questionary.Choice(f"{m['file']}  ·  {m['repo']}", value=m) for m in recent]
+    choices = []
+    for m in recent:
+        label = f"{m['file']}  ·  {m['repo']}"
+        if m.get("engine") == strata.STRATA:
+            label += "  ·  → runs with Strata"
+        choices.append(questionary.Choice(label, value=m))
+    choices.append(questionary.Choice("Big model with Strata (too big for 2× T4 with llama.cpp)...", value="strata"))
     choices.append(questionary.Choice("Another model from Hugging Face...", value="other"))
     picked = _ask(questionary.select("Which model?", choices=choices))
+    if picked == "strata":
+        entry = _ask(questionary.select(
+            "Which big model? (Strata downloads its own files; about 30 minutes the first time)",
+            choices=[questionary.Choice(f"{e.label}  ·  {e.gb:.1f} GB  ·  → runs with Strata", value=e) for e in strata.STRATA_MODELS],
+        ))
+        return entry.repos[0], entry.model
     if picked != "other":
         return picked["repo"], picked["file"]
     repo = _ask(questionary.text("Hugging Face repo with GGUF files (e.g. unsloth/Qwen3.8-27B-GGUF):")).strip()
@@ -250,15 +272,23 @@ def _tokens_uploaded(api, profile: config.Profile) -> bool:
 
 def _deploy(
     api, profile: config.Profile, repo: str, file: str, name: str, ctx: int, hours: float, llama_from: str,
-    requeue_after: float = 5,
+    engine: str = strata.LLAMA, requeue_after: float = 5,
 ) -> None:
     steps = ui.Checklist()
+    if engine == strata.STRATA:
+        steps.skip(strata.LLAMA)
+    else:
+        steps.skip(strata.STRATA)
     with Live(steps, console=console, refresh_per_second=8, transient=False):
         steps.done("account", profile.kaggle_user)
 
         steps.start("model", file)
-        gguf = _find_file(repo, file, profile.hf_token)
-        steps.done("model", f"{file} · {gguf.gb:.1f} GB")
+        if engine == strata.STRATA:
+            entry = strata.find_repo(repo)
+            steps.done("model", f"{file} · Strata downloads it ({entry.gb:.1f} GB)")
+        else:
+            gguf = _find_file(repo, file, profile.hf_token)
+            steps.done("model", f"{gguf.file} · {gguf.gb:.1f} GB")
 
         steps.start("tokens")
         if not _tokens_uploaded(api, profile):
@@ -270,10 +300,14 @@ def _deploy(
 
         def submit():
             deployed_at = time.time()
-            nb = notebook.build(repo, file, name, ctx, deployed_at, profile.use_public_cache, llama_from, hf_ops.PUBLIC_CACHE_REPO)
+            if engine == strata.STRATA:
+                entry = strata.find_repo(repo)
+                nb = notebook.build_strata(entry.family, entry.model, name, entry.context, entry.retry_context, deployed_at)
+            else:
+                nb = notebook.build(repo, file, name, ctx, deployed_at, profile.use_public_cache, llama_from, hf_ops.PUBLIC_CACHE_REPO)
             version = kaggle_ops.start_run(api, profile.kaggle_user, nb, profile.dataset_ref, hours)
             # Record the run now, so the dashboard knows it even if this screen is closed before the URL appears.
-            run = {"url": None, "model": name, "ctx": ctx, "version": version, "started": deployed_at, "hours": hours}
+            run = {"url": None, "model": name, "ctx": ctx, "version": version, "started": deployed_at, "hours": hours, "engine": engine}
             config.update_profile_state(profile.name, last_run=run)
             return version, run
 
@@ -307,8 +341,8 @@ def _deploy(
         raise RuntimeError("The URL was printed but the server doesn't answer. Check: kllm logs")
     model_id, served_ctx = info
     config.update_profile_state(profile.name, last_run={**run, "url": url, "model": model_id, "ctx": served_ctx})
-    config.remember_model(repo, file, ctx)
-    _show_connection(profile, url, model_id, served_ctx, hours)
+    config.remember_model(repo, file, ctx, engine)
+    _show_connection(profile, url, model_id, served_ctx, hours, engine)
 
 
 def _server_info(url: str, api_key: str, tries: int = 12) -> tuple[str, int] | None:
@@ -334,7 +368,7 @@ def _report_apps(set_up: list[str], why: dict[str, str]) -> None:
         ui.warn(f"{agents.label(app_id)}: {reason}")
 
 
-def _show_connection(profile: config.Profile, url: str, model: str, ctx: int, hours_left: float | None, engine: str = "llama") -> None:
+def _show_connection(profile: config.Profile, url: str, model: str, ctx: int, hours_left: float | None, engine: str = strata.LLAMA) -> None:
     console.print()
     console.print(ui.connection_panel(profile.kaggle_user, url, profile.api_key, model, ctx, hours_left))
     set_up, why = agents.configure_apps(config.connected_apps(), url, profile.api_key, model, ctx, engine)
@@ -385,9 +419,11 @@ def up(
         file = _pick_file(repo, profile.hf_token).file
     elif not repo:
         repo, file = _pick_model(profile.hf_token)
+    engine = _engine(repo)
 
     try:
-        _deploy(api, profile, repo, file, name or model_name_for(file), ctx, min(hours, 12), llama_from, requeue_after)
+        default_name = strata.name_for(strata.find_repo(repo)) if engine == strata.STRATA else model_name_for(file)
+        _deploy(api, profile, repo, file, name or default_name, ctx, min(hours, 12), llama_from, engine, requeue_after)
     except KeyboardInterrupt:
         ui.warn("Stopped watching. The run keeps going on Kaggle: [bold]kllm[/] to reopen the dashboard, or [bold]kllm down[/].")
         raise typer.Exit(130)
@@ -418,7 +454,7 @@ def status():
     hours_left = last["hours"] - (time.time() - last["started"]) / 3600
     if not _server_info(last["url"], profile.api_key, tries=1):
         ui.warn("The run is on, but the server isn't answering yet (still starting?). See [bold]kllm logs[/].")
-    _show_connection(profile, last["url"], last["model"], last["ctx"], max(hours_left, 0))
+    _show_connection(profile, last["url"], last["model"], last["ctx"], max(hours_left, 0), last.get("engine", strata.LLAMA))
 
 
 QUEUED = ("QUEUED", "NEW_SCRIPT")
@@ -598,7 +634,7 @@ def _adopt_url(profile: config.Profile, run: dict, url: str) -> None:
         run["model"], run["ctx"] = info
     config.update_profile_state(profile.name, last_run=run)
     if run.get("ctx"):
-        agents.configure_apps(config.connected_apps(), url, profile.api_key, run["model"], run["ctx"], run.get("engine", "llama"))
+        agents.configure_apps(config.connected_apps(), url, profile.api_key, run["model"], run["ctx"], run.get("engine", strata.LLAMA))
 
 
 def _settings_menu() -> None:

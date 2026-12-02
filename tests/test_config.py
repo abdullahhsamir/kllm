@@ -80,6 +80,13 @@ def test_connected_apps_round_trip_saves_the_choice():
     assert config.connected_apps() == []
 
 
+def test_recent_models_keep_the_engine_of_a_strata_pick():
+    config.remember_model("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF", "IQ1_M", 0, "strata")
+    assert config.recent_models()[0]["engine"] == "strata"
+    config.remember_model("unsloth/Qwen3.8-27B-GGUF", "model-Q4_K_M.gguf", 32768)  # llama.cpp needs no key
+    assert "engine" not in config.recent_models()[0]
+
+
 def test_recent_models_dedupes_and_caps():
     for i in range(7):
         config.remember_model("repo", f"m{i}.gguf", 32768)

@@ -235,6 +235,135 @@ while server.poll() is None:
 ngrok.kill()"""
 
 
+# Strata prints its own progress; kllm turns the milestones into stage markers and relays the rest as "[strata] ...".
+STRATA_STAGES = [
+    (r"downloading the model files", "download"),
+    (r"checking that the model files are complete|preparing the model data|packing the experts|preparing the draft layer", "download"),
+    (r"starting the engine|\bloading the model|strata is serving", "server"),
+]
+STRATA_PROGRESS = r"\d+(\.\d+)?%|still working|eta\b|\d+(\.\d+)? ?[MG]B/"
+
+_STRATA_CELL = """print("[kllm] stage strata", flush=True)
+import re, requests
+
+DATA = Path('/tmp/strata-data')  # Strata's download plus its one-time prepared files
+DATA.mkdir(parents=True, exist_ok=True)
+os.environ['STRATA_KEY'] = API_KEY  # --api-key-env names the variable to read the key from
+
+STRATA = shutil.which('strata')
+if not STRATA:
+    print('[kllm] stage strata installing Strata itself (one time)', flush=True)  # launch fetches the engine after this
+    subprocess.run('cd /tmp && curl -fsSL --connect-timeout 15 --max-time 120 '
+                   'https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh',
+                   shell=True, check=True)
+    os.environ['PATH'] = '/root/.local/bin:' + os.environ.get('PATH', '')  # where the installer puts strata
+    STRATA = shutil.which('strata')
+assert STRATA, 'strata is not on PATH after installing it.'
+print('[strata] engine ' + subprocess.check_output([STRATA, '--version'], text=True).strip(), flush=True)
+
+_STAGES = __STAGES__
+_PROGRESS = re.compile(__PROGRESS__, re.I)
+done_stages, shown = set(), set()
+
+
+def relay(line):
+    line = line.rstrip()
+    if not line:
+        return
+    for pattern, stage in _STAGES:
+        if re.search(pattern, line, re.I):
+            if stage not in done_stages:
+                done_stages.add(stage)
+                print(f'[kllm] stage {stage} ' + line[:60], flush=True)
+            return
+    if _PROGRESS.search(line):
+        kind = re.sub(r'\\d+(\\.\\d+)?', '#', line)[:60]  # one line per kind of progress, or the log floods
+        if kind in shown:
+            return
+        shown.add(kind)
+    print('[strata] ' + line[:300], flush=True)
+
+
+def launch_args(context):
+    return [STRATA, 'launch', '--family', FAMILY, '--model', MODEL_ID, '--yes', '--no-tui',
+            '--gpu', '0,1', '--vision', 'off', '--port', str(PORT), '--api-key-env', 'STRATA_KEY',
+            '--data-dir', str(DATA), '--context', context]
+
+
+def launch(context):
+    # launch installs the engine, downloads the model and returns once the server answers; it keeps serving.
+    print(f'[kllm] stage strata launching {FAMILY} {MODEL_ID} at {context} context', flush=True)
+    proc = subprocess.Popen(launch_args(context), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors='replace')
+    for line in proc.stdout:
+        relay(line)
+    return proc.wait()
+
+
+def serving():
+    try:
+        r = requests.get(f'http://127.0.0.1:{PORT}/v1/models', headers={'Authorization': f'Bearer {API_KEY}'}, timeout=5)
+        return r.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def wait_serving(minutes):
+    deadline = time.monotonic() + minutes * 60
+    while time.monotonic() < deadline:
+        if serving():
+            return True
+        time.sleep(5)
+    return False
+
+
+launch(CONTEXT)
+if not wait_serving(2):
+    # 256k is what was tested; a context that never comes up gets one try at a smaller one.
+    print(f'[kllm] stage strata {CONTEXT} context did not come up; retrying at {RETRY_CONTEXT}', flush=True)
+    subprocess.run([STRATA, 'launch', '--stop'], timeout=120)
+    time.sleep(10)
+    launch(RETRY_CONTEXT)
+    CONTEXT = RETRY_CONTEXT
+assert wait_serving(15), f'Strata never served at {CONTEXT} context (see the [strata] lines above).'
+
+for path in sorted((p for p in DATA.rglob('*') if p.is_file()), key=lambda p: p.stat().st_size, reverse=True):
+    print(f'[strata] data {path.stat().st_size / 1e9:7.2f} GB {path}', flush=True)  # phase 3 caches these files
+
+
+class StrataServer:  # stands in for llama-server's Popen in the tunnel, keep-alive and stop cells
+    misses = 0
+
+    def poll(self):  # None while serving; tolerate 3 failed checks in a row before giving up
+        if serving():
+            self.misses = 0
+            return None
+        self.misses += 1
+        return None if self.misses <= 3 else 1
+
+    def terminate(self):
+        subprocess.run([STRATA, 'launch', '--stop'], timeout=120)
+
+
+server = StrataServer()
+LOCAL_URL = f'http://127.0.0.1:{PORT}'
+print(f'{MODEL_NAME} is serving.')"""
+STRATA_CELL = _STRATA_CELL.replace("__STAGES__", json.dumps(STRATA_STAGES)).replace("__PROGRESS__", repr(STRATA_PROGRESS))
+
+
+def strata_settings_cell(family: str, model: str, name: str, context: str, retry_context: str, deployed_at: float) -> str:
+    """The run's Strata choices, in the first cell so the stop watcher sees DEPLOYED_AT before anything starts."""
+    return "\n".join([
+        "# Written by kllm for this run.",
+        f"FAMILY = {json.dumps(family)}",
+        f"MODEL_ID = {json.dumps(model)}",
+        f"MODEL_NAME = {json.dumps(name)}",
+        f"CONTEXT = {json.dumps(context)}  # --context as tested; RETRY_CONTEXT is the fallback if it never serves",
+        f"RETRY_CONTEXT = {json.dumps(retry_context)}",
+        f"DEPLOYED_AT = {deployed_at!r}  # a `kllm down` after this moment stops the run",
+    ])
+
+
 LLAMA_SOURCES = ("auto", "public", "build")
 
 
@@ -256,6 +385,30 @@ def settings_cell(
     ])
 
 
+def _to_notebook(sources: list[str]) -> str:
+    """Wrap cell sources as the notebook JSON Kaggle runs."""
+    cells = [
+        {
+            "cell_type": "code",
+            "id": f"kllm-{i}",
+            "metadata": {},
+            "execution_count": None,
+            "outputs": [],
+            "source": src.splitlines(keepends=True),
+        }
+        for i, src in enumerate(sources)
+    ]
+    return json.dumps(
+        {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
+            "cells": cells,
+        },
+        indent=1,
+    )
+
+
 def build(
     repo: str,
     file: str,
@@ -268,27 +421,19 @@ def build(
 ) -> str:
     """The notebook JSON for one deploy."""
     settings = settings_cell(repo, file, name, ctx, deployed_at, use_public_cache, llama_from, public_repo)
-    sources = [
+    return _to_notebook([
         settings, SETUP_CELL, SECRETS_CELL, STOP_WATCHER_CELL, LLAMA_CELL, MODEL_CELL, SERVER_CELL, TUNNEL_CELL, KEEP_ALIVE_CELL
-    ]
-    cells = [
-        {
-            "cell_type": "code",
-            "id": f"kllm-{i}",
-            "metadata": {},
-            "execution_count": None,
-            "outputs": [],
-            "source": src.splitlines(keepends=True),
-        }
-        for i, src in enumerate(sources)
-    ]
-    notebook = {
-        "nbformat": 4,
-        "nbformat_minor": 5,
-        "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
-        "cells": cells,
-    }
-    return json.dumps(notebook, indent=1)
+    ])
+
+
+def build_strata(family: str, model: str, name: str, context: str, retry_context: str, deployed_at: float) -> str:
+    """The notebook JSON for a Strata run: same cells, its own engine cell instead of llama.cpp + model + server.
+
+    STRATA_CELL ends by defining PORT's LOCAL_URL and a `server` object, so the tunnel, keep-alive and stop cells
+    work unchanged.
+    """
+    return _to_notebook([strata_settings_cell(family, model, name, context, retry_context, deployed_at),
+                        SETUP_CELL, SECRETS_CELL, STOP_WATCHER_CELL, STRATA_CELL, TUNNEL_CELL, KEEP_ALIVE_CELL])
 
 
 def parse_stage(line: str) -> tuple[str, str] | None:

@@ -166,9 +166,15 @@ def recent_models() -> list[dict]:
     return _read(CONFIG_FILE).get("recent_models", [])
 
 
-def remember_model(repo: str, file: str, ctx: int) -> None:
+def remember_model(repo: str, file: str, ctx: int, engine: str = "llama") -> None:
+    """Remember a deploy for the model menu. The engine is stored only for Strata picks: no key means llama.cpp.
+
+    Without it a Strata pick would come back asking llama.cpp for a file that never fits.
+    """
     config = _read(CONFIG_FILE)
     entry = {"repo": repo, "file": file, "ctx": ctx}
+    if engine != "llama":
+        entry["engine"] = engine
     others = [m for m in config.get("recent_models", []) if (m["repo"], m["file"]) != (repo, file)]
     config["recent_models"] = [entry, *others][:RECENT_MODELS_KEPT]
     _write(CONFIG_FILE, config)
