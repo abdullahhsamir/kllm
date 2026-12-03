@@ -1,12 +1,13 @@
-"""Local state in ~/.kllm: one profile per Kaggle account, its tokens, recent models, last run.
+"""Local state in ~/.kagllm: one profile per Kaggle account, its tokens, recent models, last run.
 
 config.json holds everything that isn't secret; credentials.json holds the tokens.
-Set KLLM_HOME to use another folder (the tests do).
+Set KAGLLM_HOME to use another folder (the tests do).
 """
 import hashlib
 import json
 import os
 import secrets
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,7 +17,17 @@ RECENT_MODELS_KEPT = 5
 
 
 def home() -> Path:
-    return Path(os.environ.get("KLLM_HOME") or Path.home() / ".kllm")
+    return Path(os.environ.get("KAGLLM_HOME") or Path.home() / ".kagllm")
+
+
+def import_kllm_settings() -> None:
+    """kagllm was called kllm before 0.6.0. On its first run, copy the accounts saved under the old name."""
+    old = Path.home() / ".kllm"
+    if os.environ.get("KAGLLM_HOME") or home().exists() or not (old / CREDENTIALS_FILE).exists():
+        return
+    home().mkdir()
+    for name in (CONFIG_FILE, CREDENTIALS_FILE):
+        shutil.copy(old / name, home() / name)
 
 
 def _read(name: str) -> dict:
@@ -39,22 +50,22 @@ class Profile:
     ngrok_token: str
     api_key: str
     ngrok_domain: str | None = None
-    use_public_cache: bool = True  # may the run use kllm's prebuilt llama.cpp instead of building its own?
+    use_public_cache: bool = True  # may the run use kagllm's prebuilt llama.cpp instead of building its own?
 
     @property
     def kernel_ref(self) -> str:
-        return f"{self.kaggle_user}/kllm-server"
+        return f"{self.kaggle_user}/kagllm-server"
 
     @property
     def dataset_ref(self) -> str:
-        return f"{self.kaggle_user}/kllm-secrets"
+        return f"{self.kaggle_user}/kagllm-secrets"
 
     @property
     def cache_repo(self) -> str:
         return f"{self.hf_user}/kaggle-llama-cache"
 
     def notebook_secrets(self) -> dict:
-        """What the Kaggle run needs to read from the private kllm-secrets dataset."""
+        """What the Kaggle run needs to read from the private kagllm-secrets dataset."""
         return {
             "api_key": self.api_key,
             "hf_token": self.hf_token,
@@ -64,7 +75,7 @@ class Profile:
 
     def secrets_hash(self) -> str:
         """Covers where the secrets land, not only their content: pointing the profile at another
-        Kaggle account must count as "not uploaded", or kllm would trust a hash for a dataset the
+        Kaggle account must count as "not uploaded", or kagllm would trust a hash for a dataset the
         new account has never had."""
         payload = {"dataset_ref": self.dataset_ref, **self.notebook_secrets()}
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -114,7 +125,7 @@ def save_profile(
         "ngrok_domain": ngrok_domain,
         "use_public_cache": use_public_cache,
     }
-    api_key = creds.get(name, {}).get("api_key") or "kllm-" + secrets.token_urlsafe(24)
+    api_key = creds.get(name, {}).get("api_key") or "kagllm-" + secrets.token_urlsafe(24)
     creds[name] = {"kaggle_token": kaggle_token, "hf_token": hf_token, "ngrok_token": ngrok_token, "api_key": api_key}
     config["active"] = name
     _write(CREDENTIALS_FILE, creds)
@@ -152,7 +163,7 @@ def update_profile_state(name: str, **values) -> None:
 
 
 def connected_apps() -> list[str]:
-    """Which apps kllm sets up by itself after a deploy. No key means the old behaviour: Qwen Code only."""
+    """Which apps kagllm sets up by itself after a deploy. No key means the old behaviour: Qwen Code only."""
     return _read(CONFIG_FILE).get("apps", ["qwen"])
 
 

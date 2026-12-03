@@ -1,4 +1,4 @@
-"""kllm: run any GGUF model on Kaggle's free T4 GPUs and get an OpenAI-compatible URL."""
+"""kagllm: run any GGUF model on Kaggle's free T4 GPUs and get an OpenAI-compatible URL."""
 import sys
 import time
 from typing import Annotated
@@ -38,7 +38,7 @@ def _ask(question):
 def _profile() -> config.Profile:
     profile = config.load_profile()
     if not profile:
-        ui.error("No Kaggle account set up yet. Run [bold]kllm setup[/].")
+        ui.error("No Kaggle account set up yet. Run [bold]kagllm setup[/].")
         raise typer.Exit(1)
     return profile
 
@@ -84,7 +84,7 @@ def _ask_token(label: str, current: str | None, check):
 @app.command()
 def setup(
     profile: Annotated[str | None, typer.Option("--profile", "-p", help="Profile name, e.g. personal or work.")] = None,
-    own_llama: Annotated[bool, typer.Option("--own-llama", help="Build your own llama.cpp (about 45 minutes, once) instead of using kllm's prebuilt one.")] = False,
+    own_llama: Annotated[bool, typer.Option("--own-llama", help="Build your own llama.cpp (about 45 minutes, once) instead of using kagllm's prebuilt one.")] = False,
 ):
     """Add or update a Kaggle account with its Hugging Face and ngrok tokens."""
     ui.logo()
@@ -110,7 +110,7 @@ def setup(
     ))) or None
     ui.warn("ngrok tokens can't be checked from here; a wrong one shows up when the tunnel opens.")
 
-    # The prebuilt llama.cpp from kllm's public cache is the default; --own-llama opts out.
+    # The prebuilt llama.cpp from kagllm's public cache is the default; --own-llama opts out.
     saved = config.save_profile(
         name, kaggle_user, hf_user, kaggle_token, hf_token, ngrok_token, ngrok_domain, use_public_cache=not own_llama
     )
@@ -120,9 +120,9 @@ def setup(
     else:
         console.print(
             f"[dim]llama.cpp comes prebuilt from {hf_ops.PUBLIC_CACHE_REPO} (checksum-verified); "
-            "run `kllm setup --own-llama` to build your own instead.[/]"
+            "run `kagllm setup --own-llama` to build your own instead.[/]"
         )
-    ui.ok(f"Saved profile [bold]{saved.name}[/] and made it active. Next: [bold]kllm up[/]")
+    ui.ok(f"Saved profile [bold]{saved.name}[/] and made it active. Next: [bold]kagllm up[/]")
 
 
 @account_app.command("list")
@@ -131,7 +131,7 @@ def account_list():
     active = config.active_name()
     names = config.profile_names()
     if not names:
-        ui.warn("No profiles yet. Run [bold]kllm setup[/].")
+        ui.warn("No profiles yet. Run [bold]kagllm setup[/].")
         return
     for name in names:
         p = config.load_profile(name)
@@ -145,7 +145,7 @@ def account_use(name: Annotated[str, typer.Argument(help="Profile to switch to."
     try:
         config.use_profile(name)
     except KeyError:
-        ui.error(f"No profile named '{name}'. See [bold]kllm account list[/].")
+        ui.error(f"No profile named '{name}'. See [bold]kagllm account list[/].")
         raise typer.Exit(1)
     ui.ok(f"Now using [bold]{name}[/] ({config.load_profile(name).kaggle_user}).")
 
@@ -180,7 +180,7 @@ def _pick_file(repo: str, token: str) -> hf_ops.GGUF:
         if entry and not f.fits:
             choices.append(questionary.Choice(f"{label}  → runs with Strata", value=f))
             continue
-        reason = "split into parts" if f.is_split else None if f.fits else "too big for 2× T4, and kllm's Strata list doesn't have it"
+        reason = "split into parts" if f.is_split else None if f.fits else "too big for 2× T4, and kagllm's Strata list doesn't have it"
         choices.append(questionary.Choice(label, value=f, disabled=reason))
     if all(c.disabled for c in choices):
         raise ValueError(f"No file in {repo} fits on 2× T4 (max {hf_ops.MAX_MODEL_GB} GB). Try a smaller model.")
@@ -221,7 +221,7 @@ def _find_file(repo: str, file: str, token: str) -> hf_ops.GGUF:
     if not match:
         raise ValueError(f"'{file}' is not in {repo}. Copy the exact name from the repo's Files tab.")
     if match.is_split:
-        raise ValueError(f"{file} is one part of a split model, which kllm can't load yet.")
+        raise ValueError(f"{file} is one part of a split model, which kagllm can't load yet.")
     return match
 
 
@@ -253,7 +253,7 @@ def _wait_for_gpu(api, profile: config.Profile, steps, submit, requeue_after: fl
     Returns (version, run, final status)."""
     attempt = 1
     version, run = submit()
-    steps.done("run", f"kllm-server version {version}")
+    steps.done("run", f"kagllm-server version {version}")
     steps.start("queue")
     queued_at = time.monotonic()
     while (state := kaggle_ops.status(api, f"{profile.kernel_ref}/{version}")) in ("QUEUED", "NEW_SCRIPT", "NONE"):
@@ -264,7 +264,7 @@ def _wait_for_gpu(api, profile: config.Profile, steps, submit, requeue_after: fl
             kaggle_ops.delete_notebook(api, profile.kernel_ref)  # the only way to cancel a queued run
             time.sleep(5)
             version, run = submit()
-            steps.detail["run"] = f"kllm-server, submitted {attempt} times"
+            steps.detail["run"] = f"kagllm-server, submitted {attempt} times"
             queued_at = time.monotonic()
             continue
         steps.detail["queue"] = ui.queue_hint(waited, attempt, MAX_SUBMITS)
@@ -306,7 +306,7 @@ def _deploy(
         if not _tokens_uploaded(api, profile):
             kaggle_ops.upload_secrets(api, profile.dataset_ref, profile.notebook_secrets())
             config.update_profile_state(profile.name, secrets_hash=profile.secrets_hash())
-            steps.done("tokens", "uploaded to your private kllm-secrets dataset")
+            steps.done("tokens", "uploaded to your private kagllm-secrets dataset")
         else:
             steps.done("tokens", "up to date")
 
@@ -328,7 +328,7 @@ def _deploy(
         run_ref = f"{profile.kernel_ref}/{version}"
         if state != "RUNNING":
             steps.fail("queue", f"the run ended with status {state}")
-            raise RuntimeError(f"Kaggle stopped the run ({state}). See: kllm logs")
+            raise RuntimeError(f"Kaggle stopped the run ({state}). See: kagllm logs")
         steps.done("queue", "")
         url = _follow_start(api, run_ref, steps)
 
@@ -358,7 +358,7 @@ def _connect_to_server(api, profile: config.Profile, run_ref: str, run: dict, ur
         raise RuntimeError("The run ended before the server came up (see the log above).")
     info = _server_info(url, profile.api_key)
     if not info:
-        raise RuntimeError("The URL was printed but the server doesn't answer. Check: kllm logs")
+        raise RuntimeError("The URL was printed but the server doesn't answer. Check: kagllm logs")
     model_id, served_ctx = info
     config.update_profile_state(profile.name, last_run={**run, "url": url, "model": model_id, "ctx": served_ctx})
     _show_connection(profile, url, model_id, served_ctx, hours_left, run.get("engine", strata.LLAMA))
@@ -395,7 +395,7 @@ def _server_info(url: str, api_key: str, tries: int = 12) -> tuple[str, int] | N
 
 
 def _report_apps(set_up: list[str], why: dict[str, str]) -> None:
-    """Say which apps kllm pointed at the server, and why the others weren't."""
+    """Say which apps kagllm pointed at the server, and why the others weren't."""
     if set_up:
         ui.ok(f"Set up for this server: {', '.join(agents.label(a) for a in set_up)}. Start them in any project folder.")
     if "claude" in set_up:
@@ -465,7 +465,7 @@ def up(
         watch()
 
 
-STOPPED_WATCHING = "Stopped watching. The run keeps going on Kaggle: [bold]kllm reconnect[/] to follow it again, or [bold]kllm down[/]."
+STOPPED_WATCHING = "Stopped watching. The run keeps going on Kaggle: [bold]kagllm reconnect[/] to follow it again, or [bold]kagllm down[/]."
 
 
 @app.command()
@@ -476,7 +476,7 @@ def reconnect(detach: Annotated[bool, typer.Option(help="Exit once the server is
     saved = config.profile_state(profile.name)
     state = ui.display_status(kaggle_ops.status(api, profile.kernel_ref), saved.get("last_run") or {}, False, saved.get("stop_requested_at"))
     if state not in kaggle_ops.ACTIVE:
-        console.print("The server is stopping." if state == "STOPPING" else "No server running. Start one with [bold]kllm up[/].")
+        console.print("The server is stopping." if state == "STOPPING" else "No server running. Start one with [bold]kagllm up[/].")
         return
     try:
         _reconnect(api, profile)
@@ -502,14 +502,14 @@ def status():
         console.print(Text("GPU hours: ") + ui.quota_text(quota))
     if state != "RUNNING" or not last:
         if state not in kaggle_ops.ACTIVE and state != "STOPPING":
-            console.print("No server running. Start one with [bold]kllm up[/].")
+            console.print("No server running. Start one with [bold]kagllm up[/].")
         return
     if not last.get("url"):
-        console.print("The server is still starting. Follow it with [bold]kllm reconnect[/].")
+        console.print("The server is still starting. Follow it with [bold]kagllm reconnect[/].")
         return
     hours_left = last["hours"] - (time.time() - last["started"]) / 3600
     if not _server_info(last["url"], profile.api_key, tries=1):
-        ui.warn("The run is on, but the server isn't answering yet (still starting?). See [bold]kllm logs[/].")
+        ui.warn("The run is on, but the server isn't answering yet (still starting?). See [bold]kagllm logs[/].")
     _show_connection(profile, last["url"], last["model"], last["ctx"], max(hours_left, 0), last.get("engine", strata.LLAMA))
 
 
@@ -519,7 +519,7 @@ QUEUED = ("QUEUED", "NEW_SCRIPT")
 def _cancel_queued(api, profile: config.Profile, yes: bool) -> bool:
     """Cancel a run that is still waiting for a GPU. Returns False if the user declined."""
     if not yes and not _ask(questionary.confirm(
-        "The run is still waiting for a GPU. Cancelling it deletes kllm's notebook on Kaggle "
+        "The run is still waiting for a GPU. Cancelling it deletes kagllm's notebook on Kaggle "
         "(recreated on the next deploy; past run logs are lost). Cancel it?", default=True,
     )):
         return False
@@ -552,7 +552,7 @@ def down(yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask before
 
 @app.command()
 def settings():
-    """Choose which apps kllm sets up automatically: Claude Code, OpenCode, Qwen Code, pi coding agent."""
+    """Choose which apps kagllm sets up automatically: Claude Code, OpenCode, Qwen Code, pi coding agent."""
     _settings_menu()
 
 
@@ -561,14 +561,14 @@ def logs(follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep print
     """Print the Kaggle log of the latest run (GPU stat lines left out)."""
     profile = _profile()
     api = _connect(profile)
-    show = lambda line: "[kllm] gpu " not in line and console.print(line.rstrip("\n"), markup=False)  # noqa: E731
+    show = lambda line: "[kagllm] gpu " not in line and console.print(line.rstrip("\n"), markup=False)  # noqa: E731
     if follow:
         for line in kaggle_ops.log_lines(api, profile.kernel_ref):
             show(line)
     elif kaggle_ops.status(api, profile.kernel_ref) in kaggle_ops.ACTIVE:
         with console.status("Reading the live log..."):
             lines = kaggle_ops.recent_log(api, profile.kernel_ref, keep=400)
-        for line in [line for line in lines if "[kllm] gpu " not in line][-40:]:
+        for line in [line for line in lines if "[kagllm] gpu " not in line][-40:]:
             show(line)
     else:
         console.print(kaggle_ops.full_log(api, profile.kernel_ref), markup=False)
@@ -587,21 +587,21 @@ def public_cache_readme(builds: dict) -> str:
     flags = " \\\n  ".join(notebook.CMAKE_FLAGS)
     return f"""---
 license: mit
-tags: [llama.cpp, kaggle, kllm]
+tags: [llama.cpp, kaggle, kagllm]
 ---
 
-# kllm llama-server for Kaggle T4
+# kagllm llama-server for Kaggle T4
 
 Prebuilt [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` for Kaggle's **GPU T4 x2**
-notebooks (CUDA arch `sm_75`), used by kllm so a first deploy takes seconds instead
+notebooks (CUDA arch `sm_75`), used by kagllm so a first deploy takes seconds instead
 of a ~45 minute build.
 
 | File | CUDA | llama.cpp commit | SHA-256 |
 |---|---|---|---|
 {rows}
 
-kllm downloads the file matching the session's CUDA version, checks its SHA-256 against `manifest.json`,
-and refuses it on a mismatch. Users can opt out with `kllm setup --own-llama`, and their first deploy then builds its own.
+kagllm downloads the file matching the session's CUDA version, checks its SHA-256 against `manifest.json`,
+and refuses it on a mismatch. Users can opt out with `kagllm setup --own-llama`, and their first deploy then builds its own.
 
 ## How it was built
 
@@ -626,7 +626,7 @@ llama.cpp is MIT-licensed; its license is included as `LICENSE-llama.cpp`.
 def publish_cache(
     llama_commit: Annotated[str | None, typer.Option(help="llama.cpp commit, for builds that don't record it.")] = None,
 ):
-    """(Maintainers) Copy your private llama.cpp builds to kllm's public cache."""
+    """(Maintainers) Copy your private llama.cpp builds to kagllm's public cache."""
     profile = _profile()
     if profile.hf_user != hf_ops.PUBLIC_CACHE_REPO.split("/")[0]:
         raise ValueError(f"Only the owner of {hf_ops.PUBLIC_CACHE_REPO} can publish to it.")
@@ -682,8 +682,8 @@ def _accounts_menu() -> None:
 
 
 def _adopt_url(profile: config.Profile, run: dict, url: str) -> None:
-    """The run's log shows a URL kllm hadn't saved (e.g. the deploy screen was closed early): save it and
-    point the apps kllm manages at it."""
+    """The run's log shows a URL kagllm hadn't saved (e.g. the deploy screen was closed early): save it and
+    point the apps kagllm manages at it."""
     run["url"] = url
     info = _server_info(url, profile.api_key, tries=1)  # the real model name and (auto-sized) context
     if info:
@@ -694,7 +694,7 @@ def _adopt_url(profile: config.Profile, run: dict, url: str) -> None:
 
 
 def _settings_menu() -> None:
-    """Settings kllm can change: which apps it points at its server by itself."""
+    """Settings kagllm can change: which apps it points at its server by itself."""
     chosen = set(config.connected_apps())
     picked = None
     while True:  # Enter switches the app under the cursor; a checkbox's Enter saved without it
@@ -706,7 +706,7 @@ def _settings_menu() -> None:
             choices.append(questionary.Choice(f"{mark} {name}  ·  {note}", value=app_id, disabled=None if found else note))
         choices += [questionary.Separator(), questionary.Choice("Done", value="done")]
         picked = _ask(questionary.select(
-            "Apps kllm sets up automatically after every deploy (Enter switches one on or off, then pick Done):",
+            "Apps kagllm sets up automatically after every deploy (Enter switches one on or off, then pick Done):",
             choices=choices, default=picked,
         ))
         if picked == "done":
@@ -715,9 +715,9 @@ def _settings_menu() -> None:
     apps = [app_id for app_id in agents.APPS if app_id in chosen]
     config.set_connected_apps(apps)
     if apps:
-        ui.ok(f"kllm will set up: {', '.join(agents.label(a) for a in apps)}")
+        ui.ok(f"kagllm will set up: {', '.join(agents.label(a) for a in apps)}")
     else:
-        ui.warn("kllm will not touch any app's config; the copy-paste snippets stay available.")
+        ui.warn("kagllm will not touch any app's config; the copy-paste snippets stay available.")
 
     profile = config.load_profile()
     last = config.profile_state(profile.name).get("last_run") or {} if profile else {}
@@ -753,7 +753,7 @@ def watch():
             mon.stop()
         message = ""
         if action == "quit":
-            console.print("[dim]Left the dashboard. The server keeps running; [bold]kllm[/] reopens it.[/]")
+            console.print("[dim]Left the dashboard. The server keeps running; [bold]kagllm[/] reopens it.[/]")
             return
         try:
             if action == "deploy":
@@ -785,6 +785,7 @@ def _root(ctx: typer.Context):
 
 
 def main() -> None:
+    config.import_kllm_settings()
     try:
         result = app(standalone_mode=False)  # returns the exit code when a command calls typer.Exit
         sys.exit(result if isinstance(result, int) else 0)

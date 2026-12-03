@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 from rich.console import Console
 
-from kllm import kaggle_ops, ui
-from kllm.monitor import Snapshot
+from kagllm import kaggle_ops, ui
+from kagllm.monitor import Snapshot
 
 
 def render(renderable) -> str:

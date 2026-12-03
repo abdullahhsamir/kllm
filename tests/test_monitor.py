@@ -3,8 +3,8 @@ import time
 
 from rich.console import Console
 
-from kllm import config, ui
-from kllm.monitor import Monitor, Snapshot
+from kagllm import config, ui
+from kagllm.monitor import Monitor, Snapshot
 
 OLD_URL = "https://old-dead.ngrok-free.app/v1"
 NEW_URL = "https://new-live.ngrok-free.app/v1"
@@ -25,12 +25,12 @@ def make_monitor():
 
 def test_log_lines_update_url_gpus_and_stopped():
     mon = make_monitor()
-    mon.consume("[kllm] stage tunnel\n")
+    mon.consume("[kagllm] stage tunnel\n")
     mon.consume(f"Base URL: {NEW_URL}\n")
-    mon.consume("[kllm] gpu 0,10,100,15360,50 | 1,20,200,15360,51\n")
+    mon.consume("[kagllm] gpu 0,10,100,15360,50 | 1,20,200,15360,51\n")
     snap = mon.get()
     assert snap.url == NEW_URL and len(snap.gpus) == 2 and not snap.stopped
-    mon.consume("[kllm] stage stopped\n")
+    mon.consume("[kagllm] stage stopped\n")
     assert mon.get().stopped
 
 
@@ -58,7 +58,7 @@ def test_dashboard_shows_stopping_from_log_or_request():
 
 
 def test_a_url_found_in_the_log_is_saved_for_status_and_tools():
-    from kllm.cli import _adopt_url
+    from kagllm.cli import _adopt_url
 
     mon = make_monitor()
     run = {**mon.run, "url": None}

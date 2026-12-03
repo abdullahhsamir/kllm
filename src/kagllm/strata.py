@@ -13,7 +13,7 @@ STRATA = "strata"
 class StrataModel:
     family: str  # strata launch --family
     model: str  # strata launch --model
-    label: str  # what kllm shows in the model picker
+    label: str  # what kagllm shows in the model picker
     gb: float  # what Strata downloads
     context: str  # --context; the value we tested (see notebook.build_strata for the smaller retry)
     note: str
@@ -23,7 +23,7 @@ class StrataModel:
 
 
 # Add a model: copy its `strata launch --family X --model Y` line and its Hugging Face repo from Strata's
-# docs/MODELS.md, with the download size and context from a real Kaggle run. Only add ones kllm has actually run:
+# docs/MODELS.md, with the download size and context from a real Kaggle run. Only add ones kagllm has actually run:
 # an untested entry promises a URL that may never appear.
 STRATA_MODELS = [
     StrataModel(
@@ -50,5 +50,5 @@ def find_repo(repo: str) -> StrataModel | None:
 
 
 def name_for(entry: StrataModel) -> str:
-    """The model name kllm shows and hands to clients; Strata ignores the name a request asks for."""
+    """The model name kagllm shows and hands to clients; Strata ignores the name a request asks for."""
     return entry.label.lower().replace(" ", "-")

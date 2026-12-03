@@ -14,7 +14,7 @@ from huggingface_hub.hf_api import RepoFile
 
 # 2x T4 = 30 GB of GPU memory; the context cache and CUDA need a few GB of that.
 MAX_MODEL_GB = 26
-STOP_FILE = "kllm-stop.txt"
+STOP_FILE = "kagllm-stop.txt"
 SPLIT_PART = re.compile(r"-\d{5}-of-\d{5}\.gguf$")
 PUBLIC_CACHE_REPO = "abdullah0x0/kllm-llama-server"
 CACHE_FILE = re.compile(r"llama-server-cuda([\d.]+)-sm75\.tar\.gz")
@@ -39,10 +39,10 @@ class GGUF:
 
 
 def check_token(token: str) -> str:
-    """Return the token's username. Raises ValueError for a read-only token (kllm writes the llama.cpp cache)."""
+    """Return the token's username. Raises ValueError for a read-only token (kagllm writes the llama.cpp cache)."""
     info = HfApi(token=token).whoami()
     if info.get("auth", {}).get("accessToken", {}).get("role") == "read":
-        raise ValueError("this token is read-only; kllm needs write access for the llama.cpp cache")
+        raise ValueError("this token is read-only; kagllm needs write access for the llama.cpp cache")
     return info["name"]
 
 
@@ -80,12 +80,12 @@ def request_stop(token: str, cache_repo: str) -> None:
         path_or_fileobj=str(time.time()).encode(),
         path_in_repo=STOP_FILE,
         repo_id=cache_repo,
-        commit_message="kllm: stop server",
+        commit_message="kagllm: stop server",
     )
 
 
 def build_info(tarball: Path) -> dict:
-    """llama.cpp commit and CUDA version from bin/BUILD_INFO.txt (builds made before kllm 0.3 don't have it)."""
+    """llama.cpp commit and CUDA version from bin/BUILD_INFO.txt (builds made before kagllm 0.3 don't have it)."""
     with tarfile.open(tarball) as tar:
         try:
             text = tar.extractfile("bin/BUILD_INFO.txt").read().decode()
@@ -125,7 +125,7 @@ def publish_cache(
                 "llama_cpp_commit": info.get("llama_cpp_commit") or llama_commit or "unknown",
                 "published": time.strftime("%Y-%m-%d"),
             }
-            api.upload_file(path_or_fileobj=str(path), path_in_repo=name, repo_id=public_repo, commit_message=f"kllm: publish {name}")
+            api.upload_file(path_or_fileobj=str(path), path_in_repo=name, repo_id=public_repo, commit_message=f"kagllm: publish {name}")
             manifest["builds"][name] = entry
             published.append({"file": name, **entry})
 

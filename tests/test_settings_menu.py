@@ -1,7 +1,7 @@
-"""In `kllm settings`, Enter on an app must choose it: a checkbox saved without it, which looked like a lost choice."""
+"""In `kagllm settings`, Enter on an app must choose it: a checkbox saved without it, which looked like a lost choice."""
 from types import SimpleNamespace
 
-from kllm import agents, cli, config
+from kagllm import agents, cli, config
 
 
 def test_enter_on_an_app_switches_it_and_done_saves(monkeypatch):

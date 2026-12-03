@@ -3,7 +3,7 @@ import sys
 import types
 from types import SimpleNamespace
 
-from kllm import cli, notebook
+from kagllm import cli, notebook
 
 
 class PyngrokError(Exception):
@@ -69,7 +69,7 @@ def test_the_notebook_installs_the_pyngrok_it_was_written_for():
 
 
 def test_setup_wants_the_full_ngrok_domain():
-    assert cli._ngrok_domain_problem("personal-kllm") is not True  # a bare name: the message to show
+    assert cli._ngrok_domain_problem("personal-kagllm") is not True  # a bare name: the message to show
     assert cli._ngrok_domain_problem("") is True  # skipping is fine
     assert cli._ngrok_domain_problem("https://me.ngrok-free.app/") is True
     assert cli._bare_domain(" https://me.ngrok-free.app/ ") == "me.ngrok-free.app"

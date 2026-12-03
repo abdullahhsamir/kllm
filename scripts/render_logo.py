@@ -1,4 +1,4 @@
-"""Draw the terminal logo (kllm.ui.LOGO, Aurora colors) as a vector SVG banner for the README.
+"""Draw the terminal logo (kagllm.ui.LOGO, Aurora colors) as a vector SVG banner for the README.
 
 Run: uv run python scripts/render_logo.py   ->  docs/logo.svg
 Blocks become rectangles and the box-drawing shadow edges become double lines, so it renders the same
@@ -6,7 +6,7 @@ everywhere, with no font needed.
 """
 from pathlib import Path
 
-from kllm.ui import LOGO, LOGO_COLORS
+from kagllm.ui import LOGO, LOGO_COLORS
 
 CELL_W, CELL_H = 14, 26  # one terminal character
 GAP, STROKE = 5, 2  # double-line spacing and thickness for the shadow edges
@@ -43,7 +43,7 @@ def render() -> str:
 
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}" '
-        'role="img" aria-label="kllm">',
+        'role="img" aria-label="kagllm">',
         "<defs>",
         '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
         '<stop offset="0" stop-color="#0B1220"/><stop offset="1" stop-color="#0D1B2A"/></linearGradient>',

@@ -1,14 +1,14 @@
-"""Connecting tools to a running server: kllm owns one entry in each chosen app's config, the rest get snippets."""
+"""Connecting tools to a running server: kagllm owns one entry in each chosen app's config, the rest get snippets."""
 import json
 import shutil
 from pathlib import Path
 
 from . import config
 
-KEY_NAME = "KLLM_API_KEY"
-# The servers ignore the model name in requests and the apps remember a model by its id, so kllm's entry
+KEY_NAME = "KAGLLM_API_KEY"
+# The servers ignore the model name in requests and the apps remember a model by its id, so kagllm's entry
 # id never changes: a new deploy only rewrites that entry's URL and label, and the app keeps working.
-ENTRY_ID = "kllm"
+ENTRY_ID = "kagllm"
 MAX_OUTPUT_TOKENS = 32768  # what the apps may ask for; the context window is the server's, not theirs
 
 
@@ -23,8 +23,8 @@ def _save(path: Path, data: dict) -> None:
 
 
 def _backup(path: Path) -> None:
-    """Keep the user's file as it was before kllm's first change; later deploys leave the backup alone."""
-    bak = Path(str(path) + ".bak-kllm")
+    """Keep the user's file as it was before kagllm's first change; later deploys leave the backup alone."""
+    bak = Path(str(path) + ".bak-kagllm")
     if path.is_file() and not bak.exists():
         bak.write_bytes(path.read_bytes())
 
@@ -53,11 +53,11 @@ def configure_qwen_code(url: str, api_key: str, model: str, ctx: int, engine: st
     _backup(settings_path)
     settings = _load(settings_path)
     providers = settings.setdefault("modelProviders", {}).setdefault("openai", [])
-    providers[:] = [p for p in providers if p.get("envKey") != KEY_NAME]  # one kllm server at a time
+    providers[:] = [p for p in providers if p.get("envKey") != KEY_NAME]  # one kagllm server at a time
     providers.append({
         "id": ENTRY_ID,
-        "name": f"kllm · {model}",
-        "description": "kllm: llama-server on Kaggle T4 x2 (follows your latest deploy)",
+        "name": f"kagllm · {model}",
+        "description": "kagllm: llama-server on Kaggle T4 x2 (follows your latest deploy)",
         "envKey": KEY_NAME,
         "baseUrl": url,
         "generationConfig": {"timeout": 300000, "streamIdleTimeoutMs": 600000, "maxRetries": 1, "contextWindowSize": ctx},
@@ -77,7 +77,7 @@ def pi_installed() -> bool:
 
 
 def configure_pi(url: str, api_key: str, model: str, ctx: int, engine: str) -> bool:
-    """Give pi coding agent one kllm provider and make it the default. Returns False if pi isn't installed."""
+    """Give pi coding agent one kagllm provider and make it the default. Returns False if pi isn't installed."""
     if not pi_installed():
         return False
 
@@ -96,7 +96,7 @@ def configure_pi(url: str, api_key: str, model: str, ctx: int, engine: str) -> b
         "models": [
             {
                 "id": ENTRY_ID,
-                "name": f"kllm · {model}",
+                "name": f"kagllm · {model}",
                 "reasoning": True,
                 "thinkingLevelMap": {"off": "none", "minimal": None, "low": "low", "medium": "medium", "high": "high"},
                 "input": ["text"],
@@ -126,7 +126,7 @@ def opencode_installed() -> bool:
 
 
 def configure_opencode(url: str, api_key: str, model: str, ctx: int, engine: str = "llama") -> bool:
-    """Add kllm as an OpenCode provider and select its kllm model. Returns False if OpenCode isn't installed."""
+    """Add kagllm as an OpenCode provider and select its kagllm model. Returns False if OpenCode isn't installed."""
     if not opencode_installed():
         return False
 
@@ -142,7 +142,7 @@ def configure_opencode(url: str, api_key: str, model: str, ctx: int, engine: str
             "apiKey": api_key,
             "headers": {"ngrok-skip-browser-warning": "true"},
         },
-        "models": {ENTRY_ID: {"name": f"kllm · {model}", "limit": {"context": ctx, "output": MAX_OUTPUT_TOKENS}}},
+        "models": {ENTRY_ID: {"name": f"kagllm · {model}", "limit": {"context": ctx, "output": MAX_OUTPUT_TOKENS}}},
     }
     data["model"] = f"{ENTRY_ID}/{ENTRY_ID}"
     _save(path, data)
@@ -154,8 +154,8 @@ def claude_installed() -> bool:
 
 
 def claude_settings_path() -> Path:
-    """kllm's own Claude Code settings file: writing ~/.claude/settings.json would send the user's real
-    Claude Code to kllm, so they opt in with --settings instead."""
+    """kagllm's own Claude Code settings file: writing ~/.claude/settings.json would send the user's real
+    Claude Code to kagllm, so they opt in with --settings instead."""
     return config.home() / "claude-settings.json"
 
 
@@ -208,7 +208,7 @@ def configure_apps(apps: list[str], url: str, api_key: str, model: str, ctx: int
 
 
 def snippets(url: str, api_key: str, model: str, claude_app: bool = False) -> dict[str, str]:
-    """Copy-paste setups for common clients. `url` ends in /v1. Claude Code is left out when kllm set it up."""
+    """Copy-paste setups for common clients. `url` ends in /v1. Claude Code is left out when kagllm set it up."""
     root = url.removesuffix("/v1")
     out = {
         "Any OpenAI-compatible app (Cline, Roo Code, Continue, Open WebUI...)": (

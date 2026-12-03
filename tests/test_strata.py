@@ -4,7 +4,7 @@ import json
 import re
 import types
 
-from kllm import cli, hf_ops, notebook, strata
+from kagllm import cli, hf_ops, notebook, strata
 
 
 class Picked:
@@ -52,7 +52,7 @@ def test_a_big_file_outside_the_catalog_says_why_it_is_disabled(monkeypatch):
     choices = menu_for(monkeypatch, "unsloth/Qwen3.8-27B-GGUF", files)
     disabled = [c for c in choices if c.disabled]
     assert [c.value.file for c in disabled] == ["model-Q8_0.gguf"]
-    assert disabled[0].disabled == "too big for 2× T4, and kllm's Strata list doesn't have it"
+    assert disabled[0].disabled == "too big for 2× T4, and kagllm's Strata list doesn't have it"
 
 
 def strata_cells() -> list[str]:
@@ -149,10 +149,10 @@ def test_download_progress_reaches_the_cli_every_30_seconds():
         clock[0] = at
         namespace["relay"](line)
     assert printed == [
-        "[kllm] stage download Downloading the model files: 1.9 of 58.4 GB",
-        "[kllm] stage download Downloading the model files: 20.4 of 58.4 GB",
-        "[kllm] stage download Packing the experts into one file",
-        "[kllm] stage server Starting the engine",
+        "[kagllm] stage download Downloading the model files: 1.9 of 58.4 GB",
+        "[kagllm] stage download Downloading the model files: 20.4 of 58.4 GB",
+        "[kagllm] stage download Packing the experts into one file",
+        "[kagllm] stage server Starting the engine",
     ]
 
 

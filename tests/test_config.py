@@ -1,6 +1,6 @@
 import json
 
-from kllm import config
+from kagllm import config
 
 
 def save(name="personal", kaggle_user="alice", ngrok_domain=None):
@@ -11,17 +11,17 @@ def test_saved_profile_becomes_active_and_round_trips():
     p = save()
     assert config.active_name() == "personal"
     assert config.load_profile() == p
-    assert p.kernel_ref == "alice/kllm-server"
-    assert p.dataset_ref == "alice/kllm-secrets"
+    assert p.kernel_ref == "alice/kagllm-server"
+    assert p.dataset_ref == "alice/kagllm-secrets"
     assert p.cache_repo == "alice-hf/kaggle-llama-cache"
-    assert p.api_key.startswith("kllm-")
+    assert p.api_key.startswith("kagllm-")
 
 
 def test_tokens_live_only_in_credentials_file(isolated_home):
     save()
-    config_text = (isolated_home / "kllm" / "config.json").read_text()
-    assert "kg-token" not in config_text and "hf-token" not in config_text and "kllm-" not in config_text
-    creds = json.loads((isolated_home / "kllm" / "credentials.json").read_text())
+    config_text = (isolated_home / "kagllm" / "config.json").read_text()
+    assert "kg-token" not in config_text and "hf-token" not in config_text and "kagllm-" not in config_text
+    creds = json.loads((isolated_home / "kagllm" / "credentials.json").read_text())
     assert creds["personal"]["kaggle_token"] == "kg-token"
 
 
@@ -95,3 +95,28 @@ def test_recent_models_dedupes_and_caps():
     assert len(recent) == config.RECENT_MODELS_KEPT
     assert recent[0] == {"repo": "repo", "file": "m3.gguf", "ctx": 16384}
     assert [m["file"] for m in recent].count("m3.gguf") == 1
+
+
+def test_settings_saved_as_kllm_are_copied_once(isolated_home, monkeypatch):
+    monkeypatch.delenv("KAGLLM_HOME")
+    old = isolated_home / ".kllm"
+    old.mkdir()
+    (old / "config.json").write_text('{"active": "me", "profiles": {"me": {"kaggle_user": "u", "hf_user": "h"}}}')
+    (old / "credentials.json").write_text(
+        '{"me": {"kaggle_token": "k", "hf_token": "f", "ngrok_token": "n", "api_key": "kllm-old"}}'
+    )
+
+    config.import_kllm_settings()
+    assert config.load_profile().api_key == "kllm-old"  # the key people already use keeps working
+    assert (old / "credentials.json").exists()
+
+    config.remove_profile("me")
+    config.import_kllm_settings()
+    assert config.load_profile() is None  # a later run never brings old settings back
+
+
+def test_a_custom_home_is_not_filled_with_old_settings(isolated_home):
+    (isolated_home / ".kllm").mkdir()
+    (isolated_home / ".kllm" / "config.json").write_text('{"active": "me"}')
+    config.import_kllm_settings()
+    assert config.active_name() is None

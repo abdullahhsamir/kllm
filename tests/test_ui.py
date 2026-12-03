@@ -1,6 +1,6 @@
 from rich.console import Console
 
-from kllm import ui
+from kagllm import ui
 
 
 def test_checklist_advance_marks_earlier_steps_done():
@@ -36,7 +36,7 @@ def render(renderable) -> str:
 def test_dashboard_running_with_gpus():
     import time
 
-    from kllm.monitor import Snapshot
+    from kagllm.monitor import Snapshot
 
     run = {"url": "https://u.ngrok-free.app/v1", "model": "qwen", "ctx": 32768, "started": time.time() - 3700, "hours": 8.0}
     snap = Snapshot(
@@ -55,7 +55,7 @@ def test_dashboard_running_with_gpus():
 
 
 def test_dashboard_stopped_and_old_server_without_gpu_stats():
-    from kllm.monitor import Snapshot
+    from kagllm.monitor import Snapshot
 
     stopped = render(ui.dashboard("personal", "alice", {}, Snapshot(status="COMPLETE")))
     assert "stopped" in stopped and "GPU" not in stopped
@@ -70,7 +70,7 @@ def test_checklist_and_panels_render():
     steps.start("model")
     steps.fail("tokens", "boom")
     console.print(steps)
-    console.print(ui.connection_panel("alice", "https://u/v1", "kllm-key", "gemma", 32768, 7.5))
+    console.print(ui.connection_panel("alice", "https://u/v1", "kagllm-key", "gemma", 32768, 7.5))
     text = console.export_text()
     assert "Kaggle account" in text and "alice" in text and "boom" in text
     assert "https://u/v1" in text and "32,768 tokens" in text

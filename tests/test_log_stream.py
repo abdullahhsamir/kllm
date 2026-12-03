@@ -1,10 +1,10 @@
-"""Kaggle drops a quiet live log every few minutes. kllm must keep following a run that is still going."""
+"""Kaggle drops a quiet live log every few minutes. kagllm must keep following a run that is still going."""
 from types import SimpleNamespace
 
 import pytest
 import requests
 
-from kllm import kaggle_ops
+from kagllm import kaggle_ops
 
 
 class FakeApi:
@@ -38,10 +38,10 @@ def test_a_dropped_stream_is_followed_until_kaggle_says_the_run_ended():
         connections=[(["a", "b"], None), (["a", "b", "c"], requests.ConnectionError()), (["a", "b", "c", "d"], None)],
         statuses=["RUNNING", "RUNNING", "COMPLETE"],
     )
-    assert list(kaggle_ops.log_lines(api, "alice/kllm-server")) == ["a", "b", "c", "d"]  # each line once
+    assert list(kaggle_ops.log_lines(api, "alice/kagllm-server")) == ["a", "b", "c", "d"]  # each line once
 
 
 def test_a_failed_status_check_does_not_end_the_run():
     # The user's own network blipped: that says nothing about the run, so keep following it.
     api = FakeApi(connections=[(["a"], None), (["a", "b"], None)], statuses=[requests.ConnectionError(), "ERROR"])
-    assert list(kaggle_ops.log_lines(api, "alice/kllm-server")) == ["a", "b"]
+    assert list(kaggle_ops.log_lines(api, "alice/kagllm-server")) == ["a", "b"]

@@ -8,8 +8,8 @@ from pathlib import Path
 from rich.console import Console
 from rich.terminal_theme import MONOKAI
 
-from kllm import ui
-from kllm.monitor import Snapshot
+from kagllm import ui
+from kagllm.monitor import Snapshot
 
 console = Console(record=True, width=100, force_terminal=True, color_system="truecolor")
 
@@ -23,10 +23,11 @@ console.print(ui.dashboard("personal", "your-kaggle-user", run, snap))
 console.print()
 
 steps = ui.Checklist()
+steps.skip("strata")
 now = time.monotonic()
 for key, detail, took in [
     ("account", "your-kaggle-user", 0), ("model", "Qwen3.8-27B-UD-Q4_K_XL.gguf · 17.7 GB", 1), ("tokens", "up to date", 0),
-    ("run", "kllm-server version 2", 4), ("queue", "", 31), ("setup", "", 44), ("llama", "restoring from your cache", 9),
+    ("run", "kagllm-server version 2", 4), ("queue", "", 31), ("setup", "", 44), ("llama", "restoring from your cache", 9),
 ]:
     steps.done(key, detail)
     steps.started[key], steps.finished[key] = now - took, now
@@ -35,5 +36,5 @@ steps.started["download"] = now - 71
 console.print(steps)
 
 out = Path(__file__).resolve().parent.parent / "docs" / "preview.svg"
-console.save_svg(str(out), title="kllm", theme=MONOKAI)  # the default export theme turns "green" olive
+console.save_svg(str(out), title="kagllm", theme=MONOKAI)  # the default export theme turns "green" olive
 print("wrote", out)

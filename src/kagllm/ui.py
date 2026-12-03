@@ -1,4 +1,4 @@
-"""What kllm looks like: the logo, the deploy checklist, and the connection panel."""
+"""What kagllm looks like: the logo, the deploy checklist, and the connection panel."""
 import time
 
 from rich.console import Console, Group
@@ -12,12 +12,12 @@ from . import __version__
 console = Console(highlight=False)
 
 LOGO = [
-    "██╗  ██╗██╗     ██╗     ███╗   ███╗",
-    "██║ ██╔╝██║     ██║     ████╗ ████║",
-    "█████╔╝ ██║     ██║     ██╔████╔██║",
-    "██╔═██╗ ██║     ██║     ██║╚██╔╝██║",
-    "██║  ██╗███████╗███████╗██║ ╚═╝ ██║",
-    "╚═╝  ╚═╝╚══════╝╚══════╝╚═╝     ╚═╝",
+    "██╗  ██╗ █████╗  ██████╗ ██╗     ██╗     ███╗   ███╗",
+    "██║ ██╔╝██╔══██╗██╔════╝ ██║     ██║     ████╗ ████║",
+    "█████╔╝ ███████║██║  ███╗██║     ██║     ██╔████╔██║",
+    "██╔═██╗ ██╔══██║██║   ██║██║     ██║     ██║╚██╔╝██║",
+    "██║  ██╗██║  ██║╚██████╔╝███████╗███████╗██║ ╚═╝ ██║",
+    "╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚══════╝╚═╝     ╚═╝",
 ]
 # The logo fades top to bottom through these colors; labels, spinner and hints use the first (ACCENT),
 # panel borders the last (BORDER).
@@ -157,7 +157,7 @@ def connection_panel(account: str, url: str, api_key: str, model: str, ctx: int,
     table.add_row("Context", f"{ctx:,} tokens")
     table.add_row("Account", account)
     if hours_left is not None:
-        table.add_row("Stops in", f"about {hours_left:.1f} h (or run kllm down)")
+        table.add_row("Stops in", f"about {hours_left:.1f} h (or run kagllm down)")
     return Panel(table, title="[bold green]Server ready", border_style="green", padding=(1, 2))
 
 
@@ -202,14 +202,14 @@ QUEUE_HINT_AFTER = 120
 
 
 def queue_hint(waited_seconds: float, attempt: int = 1, max_attempts: int = 1) -> str:
-    """Says the wait is on Kaggle's side, so a long queue doesn't look like kllm hanging."""
+    """Says the wait is on Kaggle's side, so a long queue doesn't look like kagllm hanging."""
     if attempt > 1 and waited_seconds < QUEUE_HINT_AFTER:
-        return f"Kaggle's GPU queue was slow, so kllm resubmitted the run (attempt {attempt} of {max_attempts})"
+        return f"Kaggle's GPU queue was slow, so kagllm resubmitted the run (attempt {attempt} of {max_attempts})"
     if waited_seconds < QUEUE_HINT_AFTER:
         return ""
-    hint = "Waiting on Kaggle: its free GPUs are busy. Ctrl+C is safe: kllm reopens the run."
+    hint = "Waiting on Kaggle: its free GPUs are busy. Ctrl+C is safe: kagllm reopens the run."
     if attempt < max_attempts:
-        hint += " kllm resubmits it if this goes on."
+        hint += " kagllm resubmits it if this goes on."
     return hint
 
 

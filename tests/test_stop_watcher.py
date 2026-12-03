@@ -1,7 +1,7 @@
-"""The notebook's stop watcher: `kllm down` must end a run at any stage, not only once it's serving."""
+"""The notebook's stop watcher: `kagllm down` must end a run at any stage, not only once it's serving."""
 from pathlib import Path
 
-from kllm import notebook
+from kagllm import notebook
 
 DEPLOYED_AT = 1000.0
 
@@ -42,7 +42,7 @@ def load_watcher(tmp_path, stop_time=None, broken=False):
         def file_exists(self, repo, name):
             if broken:
                 raise ConnectionError("network blip")
-            return stop_time is not None and (repo, name) == ("me/kaggle-llama-cache", "kllm-stop.txt")
+            return stop_time is not None and (repo, name) == ("me/kaggle-llama-cache", "kagllm-stop.txt")
 
     def fake_download(repo_id, filename, force_download, local_dir):
         path = Path(local_dir) / filename
@@ -78,7 +78,7 @@ def test_stop_while_loading_ends_the_run_at_once(tmp_path, capsys):
     ns["stop_now"]()
     assert ns["server"].terminated
     assert ns["os"].exit_code == 0
-    assert "[kllm] stage stopped" in capsys.readouterr().out
+    assert "[kagllm] stage stopped" in capsys.readouterr().out
 
 
 def test_stop_while_downloading_with_no_server_yet(tmp_path):
@@ -110,8 +110,8 @@ def test_watcher_starts_before_any_long_step():
 
     cells = ["".join(c["source"]) for c in json.loads(notebook.build("r", "f.gguf", "n", 8192, 1.0))["cells"]]
     watcher = next(i for i, c in enumerate(cells) if "watch_for_stop" in c)
-    llama = next(i for i, c in enumerate(cells) if "[kllm] stage llama" in c)
-    download = next(i for i, c in enumerate(cells) if "[kllm] stage download" in c)
+    llama = next(i for i, c in enumerate(cells) if "[kagllm] stage llama" in c)
+    download = next(i for i, c in enumerate(cells) if "[kagllm] stage download" in c)
     assert watcher < llama < download
     keep_alive = cells[-1]
-    assert "READY = True" in keep_alive and "kllm-stop.txt" not in keep_alive  # one stop mechanism: the watcher
+    assert "READY = True" in keep_alive and "kagllm-stop.txt" not in keep_alive  # one stop mechanism: the watcher

@@ -8,11 +8,11 @@ import sys
 import threading
 import time
 
-from kllm import config, kaggle_ops
+from kagllm import config, kaggle_ops
 
 # Not `import kaggle.api.kaggle_api_extended`: the kaggle package's own `api` variable hides that subpackage.
 ext = importlib.import_module("kaggle.api.kaggle_api_extended")
-from kllm.monitor import Monitor
+from kagllm.monitor import Monitor
 
 
 class SlowFakeApi:
@@ -46,7 +46,7 @@ def test_monitor_uses_the_given_connection_instead_of_connecting_in_threads(monk
 
     monkeypatch.setattr(kaggle_ops, "connect", no_connect)
     monkeypatch.setattr(kaggle_ops, "status", lambda api, ref: "COMPLETE")
-    monkeypatch.setattr(kaggle_ops, "log_lines", lambda api, ref: iter(["[kllm] stage stopped\n"]))
+    monkeypatch.setattr(kaggle_ops, "log_lines", lambda api, ref: iter(["[kagllm] stage stopped\n"]))
     profile = config.save_profile("p", "alice", "alice-hf", "k", "h", "n", None)
     mon = Monitor(profile, api=object()).start()
     time.sleep(0.5)

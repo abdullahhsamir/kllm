@@ -1,7 +1,7 @@
 """Live state of one account's server for the dashboard, refreshed by background threads.
 
 - Kaggle run status, every 20 s.
-- GPU stats, from the `[kllm] gpu ...` lines the running notebook prints to its live log.
+- GPU stats, from the `[kagllm] gpu ...` lines the running notebook prints to its live log.
 - Whether the public URL answers, every 20 s.
 """
 import os

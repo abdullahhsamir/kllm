@@ -1,9 +1,9 @@
-"""`kllm up` resubmits by itself when a run waits too long in Kaggle's GPU queue, and says the wait is Kaggle's."""
+"""`kagllm up` resubmits by itself when a run waits too long in Kaggle's GPU queue, and says the wait is Kaggle's."""
 from types import SimpleNamespace
 
 import pytest
 
-from kllm import cli, kaggle_ops, ui
+from kagllm import cli, kaggle_ops, ui
 
 
 class Clock:
@@ -37,7 +37,7 @@ def world(monkeypatch):
     monkeypatch.setattr(kaggle_ops, "status", status)
     monkeypatch.setattr(kaggle_ops, "delete_notebook", lambda api, ref: setattr(w, "deleted", w.deleted + 1))
     w.submit = submit
-    w.profile = SimpleNamespace(kernel_ref="alice/kllm-server")
+    w.profile = SimpleNamespace(kernel_ref="alice/kagllm-server")
     return w
 
 

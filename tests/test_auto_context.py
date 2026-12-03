@@ -5,8 +5,8 @@ import re
 
 from rich.console import Console
 
-from kllm import notebook, ui
-from kllm.monitor import Snapshot
+from kagllm import notebook, ui
+from kagllm.monitor import Snapshot
 
 
 def server_args(context):
@@ -33,7 +33,7 @@ def test_pinned_context_keeps_the_fixed_two_gpu_layout():
 
 def test_server_cell_uses_the_snippet_and_relays_server_log_lines():
     cells = ["".join(c["source"]) for c in json.loads(notebook.build("r", "f.gguf", "n", 0, 1.0))["cells"]]
-    server = next(c for c in cells if "[kllm] stage server" in c)
+    server = next(c for c in cells if "[kagllm] stage server" in c)
     ast.parse(server)
     assert "server_args(CONTEXT)" in server and "[llama] " in server
     assert "CONTEXT = 0" in cells[0]

@@ -1,4 +1,4 @@
-"""Kaggle: account check, the private kllm-secrets dataset, and starting/watching the kllm-server run."""
+"""Kaggle: account check, the private kagllm-secrets dataset, and starting/watching the kagllm-server run."""
 import collections
 import contextlib
 import io
@@ -11,9 +11,9 @@ from pathlib import Path
 
 import requests
 
-KERNEL_SLUG = "kllm-server"
-DATASET_SLUG = "kllm-secrets"
-SECRETS_FILE = "kllm-secrets.json"
+KERNEL_SLUG = "kagllm-server"
+DATASET_SLUG = "kagllm-secrets"
+SECRETS_FILE = "kagllm-secrets.json"
 ACTIVE = ("QUEUED", "RUNNING", "NEW_SCRIPT")
 # sys.stdout is process-wide: two threads swapping it at once can restore each other's dummy buffer
 # and leave every later screen update going nowhere. One swap at a time.
@@ -22,7 +22,7 @@ _QUIET = threading.Lock()
 
 def connect(token: str):
     """An authenticated KaggleApi for this API token. Raises ValueError if Kaggle rejects the token."""
-    # The SDK prints a long "how to log in" text on failure (even at import); kllm shows its own message.
+    # The SDK prints a long "how to log in" text on failure (even at import); kagllm shows its own message.
     with _QUIET, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         os.environ["KAGGLE_API_TOKEN"] = token
         from kaggle.api.kaggle_api_extended import AuthMethod, KaggleApi
@@ -55,7 +55,7 @@ def gpu_quota(api) -> dict | None:
 
 
 def delete_notebook(api, kernel_ref: str) -> None:
-    """Delete kllm's notebook. The only API way to cancel a run that is still queued: Kaggle's cancel call
+    """Delete kagllm's notebook. The only API way to cancel a run that is still queued: Kaggle's cancel call
     needs a session id that no API response contains. The next deploy recreates the notebook."""
     from kagglesdk.kernels.types.kernels_api_service import ApiDeleteKernelRequest
 
@@ -85,16 +85,16 @@ def upload_secrets(api, dataset_ref: str, secrets: dict) -> None:
         meta = {"title": DATASET_SLUG, "id": dataset_ref, "licenses": [{"name": "unknown"}]}
         Path(folder, "dataset-metadata.json").write_text(json.dumps(meta), encoding="utf-8")
         if dataset_exists(api, dataset_ref):
-            result = api.dataset_create_version(folder, "kllm: tokens updated", quiet=True, delete_old_versions=True)
+            result = api.dataset_create_version(folder, "kagllm: tokens updated", quiet=True, delete_old_versions=True)
         else:
             result = api.dataset_create_new(folder, public=False, quiet=True)
     if getattr(result, "error", None):
-        raise RuntimeError(f"Kaggle refused the kllm-secrets dataset: {result.error}")
+        raise RuntimeError(f"Kaggle refused the kagllm-secrets dataset: {result.error}")
     for _ in range(60):  # a new dataset version takes a little while to process
         if _dataset_status(api, dataset_ref, tries=1) == "ready":
             return
         time.sleep(5)
-    raise TimeoutError("The kllm-secrets dataset is still processing on Kaggle; try again in a minute.")
+    raise TimeoutError("The kagllm-secrets dataset is still processing on Kaggle; try again in a minute.")
 
 
 def _dataset_status(api, dataset_ref: str, tries: int = 3) -> str | None:
@@ -115,11 +115,11 @@ def dataset_exists(api, dataset_ref: str, tries: int = 3) -> bool:
 
 
 def start_run(api, user: str, notebook_json: str, dataset_ref: str, hours: float) -> int:
-    """Push the notebook as a new version of the private kllm-server notebook and run it on GPU T4 x2."""
+    """Push the notebook as a new version of the private kagllm-server notebook and run it on GPU T4 x2."""
     if not dataset_exists(api, dataset_ref):
         raise RuntimeError(
             f"The {dataset_ref} dataset is missing on Kaggle, so the run would start without its tokens. "
-            "Run kllm up again to recreate it."
+            "Run kagllm up again to recreate it."
         )
     with tempfile.TemporaryDirectory() as folder:
         Path(folder, f"{KERNEL_SLUG}.ipynb").write_text(notebook_json, encoding="utf-8")

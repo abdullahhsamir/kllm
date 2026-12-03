@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from kllm import hf_ops, notebook
+from kagllm import hf_ops, notebook
 
 CUDA = "13.0.88"
 CACHE_FILE = f"llama-server-cuda{CUDA}-sm75.tar.gz"
@@ -33,9 +33,9 @@ class World:
         if private:
             self.files[("me/kaggle-llama-cache", CACHE_FILE)] = blob
         if public:
-            self.files[("kllm/public", CACHE_FILE)] = blob
+            self.files[("kagllm/public", CACHE_FILE)] = blob
             sha = public_sha or hashlib.sha256(blob).hexdigest()
-            self.files[("kllm/public", "manifest.json")] = json.dumps({"builds": {CACHE_FILE: {"sha256": sha}}}).encode()
+            self.files[("kagllm/public", "manifest.json")] = json.dumps({"builds": {CACHE_FILE: {"sha256": sha}}}).encode()
 
     def namespace(self, use_public: bool, llama_from: str) -> dict:
         world = self
@@ -83,7 +83,7 @@ class World:
             "ROOT": self.tmp / "root", "HF_TOKEN": "t", "os": os, "json": json, "Path": Path,
             "subprocess": FakeSubprocess, "hf_hub_download": fake_download,
             "api": FakeHfApi("t"), "CACHE_REPO": "me/kaggle-llama-cache",  # made by the stop-watcher cell
-            "USE_PUBLIC_CACHE": use_public, "PUBLIC_CACHE_REPO": "kllm/public", "LLAMA_FROM": llama_from,
+            "USE_PUBLIC_CACHE": use_public, "PUBLIC_CACHE_REPO": "kagllm/public", "LLAMA_FROM": llama_from,
         }
 
     def run(self, use_public=True, llama_from="auto", capsys=None) -> str:
@@ -100,7 +100,7 @@ def test_private_cache_wins(tmp_path, capsys):
 def test_public_cache_used_when_private_missing(tmp_path, capsys):
     world = World(tmp_path, private=False, public=True)
     out = world.run(capsys=capsys)
-    assert "from the kllm public cache" in out
+    assert "from the kagllm public cache" in out
     assert "cmake" not in world.calls and world.uploads == []
 
 
@@ -144,7 +144,7 @@ def test_settings_cell_rejects_unknown_source():
 
 
 def test_public_readme_lists_builds_and_flags():
-    from kllm.cli import public_cache_readme
+    from kagllm.cli import public_cache_readme
 
     text = public_cache_readme({CACHE_FILE: {"cuda": CUDA, "llama_cpp_commit": "ed2153e", "sha256": "ab" * 32}})
     assert CACHE_FILE in text and "ed2153e" in text and "-DCMAKE_CUDA_ARCHITECTURES=75" in text

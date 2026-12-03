@@ -1,16 +1,16 @@
-"""The Kaggle notebook kllm runs: restore llama.cpp, download the model, serve it, open an ngrok tunnel.
+"""The Kaggle notebook kagllm runs: restore llama.cpp, download the model, serve it, open an ngrok tunnel.
 
-Each cell prints a `[kllm] stage <name> <detail>` marker so the CLI can show progress,
+Each cell prints a `[kagllm] stage <name> <detail>` marker so the CLI can show progress,
 and the tunnel cell prints `Base URL: <url>`.
 """
 import json
 import re
 
-STAGE_MARKER = re.compile(r"\[kllm\] stage (\w+)[ \t]*([^\r\n\\\"]*)")  # detail stops at JSON escapes
+STAGE_MARKER = re.compile(r"\[kagllm\] stage (\w+)[ \t]*([^\r\n\\\"]*)")  # detail stops at JSON escapes
 URL_LINE = re.compile(r"Base URL:\s*(https://[^\s\"'\\]+)")
-GPU_LINE = re.compile(r"\[kllm\] gpu ([\d,.| ]+)")
+GPU_LINE = re.compile(r"\[kagllm\] gpu ([\d,.| ]+)")
 
-SETUP_CELL = """print("[kllm] stage setup", flush=True)
+SETUP_CELL = """print("[kagllm] stage setup", flush=True)
 import os, sys, json, subprocess, shutil, time
 from pathlib import Path
 
@@ -23,8 +23,8 @@ assert len(gpus) == 2 and all('T4' in gpu for gpu in gpus), f'Expected GPU T4 x2
 assert shutil.which('nvcc') and shutil.which('cmake') and shutil.which('git'), 'nvcc, cmake and git are required.'
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'huggingface_hub>=2.5,<3', 'pyngrok>=9,<10', 'requests'], check=True)"""
 
-SECRETS_CELL = """found = list(Path('/kaggle/input').rglob('kllm-secrets.json'))
-assert found, 'The kllm-secrets dataset is not attached to this notebook.'
+SECRETS_CELL = """found = list(Path('/kaggle/input').rglob('kagllm-secrets.json'))
+assert found, 'The kagllm-secrets dataset is not attached to this notebook.'
 SECRETS = json.loads(found[0].read_text())
 API_KEY = SECRETS['api_key']
 HF_TOKEN = SECRETS['hf_token']
@@ -33,7 +33,7 @@ NGROK_DOMAIN = SECRETS.get('ngrok_domain')
 os.environ['HF_TOKEN'] = HF_TOKEN
 print('Tokens loaded.')"""
 
-STOP_WATCHER_CELL = """# Watch for `kllm down` from the start: a stop file newer than DEPLOYED_AT ends the run at any stage.
+STOP_WATCHER_CELL = """# Watch for `kagllm down` from the start: a stop file newer than DEPLOYED_AT ends the run at any stage.
 import threading
 from huggingface_hub import HfApi, hf_hub_download
 
@@ -46,9 +46,9 @@ STOP_CHECK_EVERY = 20
 
 def stop_requested():
     try:
-        if not api.file_exists(CACHE_REPO, "kllm-stop.txt"):
+        if not api.file_exists(CACHE_REPO, "kagllm-stop.txt"):
             return False
-        stop = hf_hub_download(CACHE_REPO, "kllm-stop.txt", force_download=True, local_dir=str(ROOT / "stop"))
+        stop = hf_hub_download(CACHE_REPO, "kagllm-stop.txt", force_download=True, local_dir=str(ROOT / "stop"))
         return float(Path(stop).read_text().strip()) > DEPLOYED_AT
     except Exception as e:  # a network blip must neither stop nor crash the run
         print("stop check failed:", e, flush=True)
@@ -56,7 +56,7 @@ def stop_requested():
 
 
 def stop_now():
-    print("[kllm] stage stopped", flush=True)
+    print("[kagllm] stage stopped", flush=True)
     if globals().get("server") is not None:
         server.terminate()
     if not READY:
@@ -93,24 +93,24 @@ SERVER = BUILD / "bin" / "llama-server"
 cuda_version = re.search(r"V(\\d+\\.\\d+\\.\\d+)", subprocess.check_output(["nvcc", "--version"], text=True)).group(1)
 CACHE_FILE = f"llama-server-cuda{cuda_version}-sm75.tar.gz"  # api and CACHE_REPO come from the stop-watcher cell
 
-# Where llama.cpp comes from: your private cache, then kllm's public cache (checksum-verified), then a fresh build.
+# Where llama.cpp comes from: your private cache, then kagllm's public cache (checksum-verified), then a fresh build.
 sources = {"auto": ["private", "public", "build"], "public": ["public"], "build": ["build"]}[LLAMA_FROM]
 if LLAMA_FROM == "auto" and not USE_PUBLIC_CACHE:
     sources.remove("public")
 for source in sources:
     if source == "private" and api.file_exists(CACHE_REPO, CACHE_FILE):
-        print("[kllm] stage llama restoring from your cache", flush=True)
+        print("[kagllm] stage llama restoring from your cache", flush=True)
         tarball = hf_hub_download(repo_id=CACHE_REPO, filename=CACHE_FILE, local_dir=str(ROOT))
         break
     if source == "public" and api.file_exists(PUBLIC_CACHE_REPO, CACHE_FILE):
-        print("[kllm] stage llama from the kllm public cache", flush=True)
+        print("[kagllm] stage llama from the kagllm public cache", flush=True)
         manifest = json.loads(Path(hf_hub_download(PUBLIC_CACHE_REPO, "manifest.json", local_dir=str(ROOT / "public"))).read_text())
         tarball = hf_hub_download(PUBLIC_CACHE_REPO, CACHE_FILE, local_dir=str(ROOT / "public"))
         digest = hashlib.sha256(Path(tarball).read_bytes()).hexdigest()
         assert digest == manifest["builds"][CACHE_FILE]["sha256"], "Public llama.cpp build failed its checksum; not using it."
         break
     if source == "build":
-        print(f"[kllm] stage llama building for CUDA {cuda_version} (one time, about 45 minutes)", flush=True)
+        print(f"[kagllm] stage llama building for CUDA {cuda_version} (one time, about 45 minutes)", flush=True)
         subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", str(SRC)], check=True)
         subprocess.run(["cmake", "-S", str(SRC), "-B", str(BUILD), *__CMAKE_FLAGS__], check=True)
         subprocess.run(["cmake", "--build", str(BUILD), "--config", "Release", "--target", "llama-server", "-j", "4"], check=True)
@@ -131,11 +131,11 @@ os.environ["LD_LIBRARY_PATH"] = f"{SERVER.parent}:{os.environ.get('LD_LIBRARY_PA
 subprocess.run([str(SERVER), "--list-devices"], check=True)"""
 LLAMA_CELL = _LLAMA_CELL.replace("__CMAKE_FLAGS__", json.dumps(CMAKE_FLAGS))
 
-MODEL_CELL = """print(f"[kllm] stage download {MODEL_FILE}", flush=True)
+MODEL_CELL = """print(f"[kagllm] stage download {MODEL_FILE}", flush=True)
 MODEL_PATH = hf_hub_download(repo_id=MODEL_REPO, filename=MODEL_FILE, local_dir=str(ROOT / "models"))
 print("Model downloaded:", MODEL_PATH)"""
 
-# Lines of llama-server's own log worth relaying to the run log (shown by `kllm logs` as "[llama] ...").
+# Lines of llama-server's own log worth relaying to the run log (shown by `kagllm logs` as "[llama] ...").
 SERVER_LOG_PATTERN = r"error|warn|fail|exceed|truncat|out of memory|llama_params_fit|n_ctx_slot|context size"
 MIN_AUTO_CONTEXT = 16384  # coding agents need about this much just for their instructions
 
@@ -147,7 +147,7 @@ SERVER_ARGS_SNIPPET = """def server_args(context):
     return ["--fit", "on", "--fit-ctx", "__MIN_AUTO_CONTEXT__"]
 """.replace("__MIN_AUTO_CONTEXT__", str(MIN_AUTO_CONTEXT))
 
-_SERVER_CELL = """print(f"[kllm] stage server {MODEL_NAME}, {CONTEXT or 'auto'} context", flush=True)
+_SERVER_CELL = """print(f"[kagllm] stage server {MODEL_NAME}, {CONTEXT or 'auto'} context", flush=True)
 import requests
 
 __SERVER_ARGS_SNIPPET__
@@ -175,7 +175,7 @@ with LOG.open("w") as log:
 
 
 def relay_server_log():
-    # Copy the important lines of llama-server's log into the run log, so `kllm logs` shows real errors.
+    # Copy the important lines of llama-server's log into the run log, so `kagllm logs` shows real errors.
     important = re.compile(__SERVER_LOG_PATTERN__, re.I)
     with LOG.open(errors="replace") as f:
         while True:
@@ -209,7 +209,7 @@ SERVER_CELL = _SERVER_CELL.replace("__SERVER_ARGS_SNIPPET__", SERVER_ARGS_SNIPPE
     "__SERVER_LOG_PATTERN__", repr(SERVER_LOG_PATTERN)
 )
 
-TUNNEL_CELL = """print("[kllm] stage tunnel", flush=True)
+TUNNEL_CELL = """print("[kagllm] stage tunnel", flush=True)
 from pyngrok import ngrok
 from pyngrok.exception import PyngrokError
 
@@ -223,21 +223,21 @@ except PyngrokError as e:
     if not NGROK_DOMAIN:
         raise
     # The model took many minutes to load: a domain ngrok won't give must not throw that away.
-    print(f"[kllm] ngrok refused your domain {NGROK_DOMAIN}, so this run uses a random URL: {e}", flush=True)
+    print(f"[kagllm] ngrok refused your domain {NGROK_DOMAIN}, so this run uses a random URL: {e}", flush=True)
     tunnel = ngrok.connect(addr=PORT, proto="http")
 BASE_URL = tunnel.public_url + "/v1"
 print("Base URL:", BASE_URL, flush=True)"""
 
-KEEP_ALIVE_CELL = """# Serve until the stop watcher ends llama-server (`kllm down`) or the run hits its time limit.
-# Every 15 s, report GPU load for the kllm dashboard: "[kllm] gpu index,util%,mem_used_MiB,mem_total_MiB,temp_C | ..."
-print("[kllm] stage ready", flush=True)
+KEEP_ALIVE_CELL = """# Serve until the stop watcher ends llama-server (`kagllm down`) or the run hits its time limit.
+# Every 15 s, report GPU load for the kagllm dashboard: "[kagllm] gpu index,util%,mem_used_MiB,mem_total_MiB,temp_C | ..."
+print("[kagllm] stage ready", flush=True)
 READY = True
 GPU_QUERY = ["nvidia-smi", "--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"]
 while server.poll() is None:
     time.sleep(15)
     try:
         rows = subprocess.check_output(GPU_QUERY, text=True).strip().splitlines()
-        print("[kllm] gpu " + " | ".join(",".join(v.strip() for v in row.split(",")) for row in rows), flush=True)
+        print("[kagllm] gpu " + " | ".join(",".join(v.strip() for v in row.split(",")) for row in rows), flush=True)
     except Exception as e:  # stats are nice to have; never let them end the run
         print("gpu stats failed:", e)
 ngrok.kill()"""
@@ -246,7 +246,7 @@ ngrok.kill()"""
 # A free Hugging Face account has 100 GB of private storage in total, shared with your llama.cpp builds.
 MAX_CACHE_GB = 60
 NO_RAW_FILES = r"(?!)"  # a regex that never matches: used when a model has no repo files to skip
-# Strata prints its own progress; kllm turns the milestones into stage markers and relays the rest as "[strata] ...".
+# Strata prints its own progress; kagllm turns the milestones into stage markers and relays the rest as "[strata] ...".
 STRATA_STAGES = [
     (r"downloading the model files", "download"),
     (r"checking that the model files are complete|preparing the model data|packing the experts|preparing the draft layer", "download"),
@@ -254,7 +254,7 @@ STRATA_STAGES = [
 ]
 STRATA_PROGRESS = r"\d+(\.\d+)?%|still working|eta\b|\d+(\.\d+)? ?[MG]B/"
 
-_STRATA_CELL = """print("[kllm] stage strata", flush=True)
+_STRATA_CELL = """print("[kagllm] stage strata", flush=True)
 import re, requests
 
 DATA = Path('/tmp/strata-data')  # Strata's download plus its one-time prepared files
@@ -263,7 +263,7 @@ os.environ['STRATA_KEY'] = API_KEY  # --api-key-env names the variable to read t
 
 STRATA = shutil.which('strata')
 if not STRATA:
-    print('[kllm] stage strata installing Strata itself (one time)', flush=True)  # launch fetches the engine after this
+    print('[kagllm] stage strata installing Strata itself (one time)', flush=True)  # launch fetches the engine after this
     subprocess.run('cd /tmp && curl -fsSL --connect-timeout 15 --max-time 120 '
                    'https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh',
                    shell=True, check=True)
@@ -288,9 +288,9 @@ def restore_cache():
     # layer run once per engine version and model instead of once per run.
     files = [f for f in api.list_repo_files(CACHE_REPO) if f.startswith(CACHE_KEY + '/')]
     if not files:
-        print('[kllm] stage strata your cache has no prepared files yet (first run does the work)', flush=True)
+        print('[kagllm] stage strata your cache has no prepared files yet (first run does the work)', flush=True)
         return
-    print(f'[kllm] stage strata restoring prepared files from your cache ({len(files)} files)', flush=True)
+    print(f'[kagllm] stage strata restoring prepared files from your cache ({len(files)} files)', flush=True)
     for name in files:
         target = DATA / name[len(CACHE_KEY) + 1:]
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -319,7 +319,7 @@ def relay(line):
                 if stage not in announced:
                     announced.append(stage)
                 last_marker.update(at=time.monotonic(), kind=kind)
-                print(f'[kllm] stage {stage} ' + line[:60], flush=True)
+                print(f'[kagllm] stage {stage} ' + line[:60], flush=True)
             return
     if _PROGRESS.search(line):
         if kind in shown:  # one line per kind of progress, or the log floods
@@ -336,7 +336,7 @@ def launch_args(context):
 
 def launch(context):
     # launch installs the engine, downloads the model and returns once the server answers; it keeps serving.
-    print(f'[kllm] stage strata launching {FAMILY} {MODEL_ID} at {context} context', flush=True)
+    print(f'[kagllm] stage strata launching {FAMILY} {MODEL_ID} at {context} context', flush=True)
     proc = subprocess.Popen(launch_args(context), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors='replace')
     for line in proc.stdout:
@@ -364,7 +364,7 @@ def wait_serving(minutes):
 launch(CONTEXT)
 if not wait_serving(2):
     # 256k is what was tested; a context that never comes up gets one try at a smaller one.
-    print(f'[kllm] stage strata {CONTEXT} context did not come up; retrying at {RETRY_CONTEXT}', flush=True)
+    print(f'[kagllm] stage strata {CONTEXT} context did not come up; retrying at {RETRY_CONTEXT}', flush=True)
     subprocess.run([STRATA, 'launch', '--stop'], timeout=120)
     time.sleep(10)
     launch(RETRY_CONTEXT)
@@ -382,7 +382,7 @@ def drop_old_keys():
     if not stale:
         return
     for f in stale:
-        api.delete_file(repo_id=CACHE_REPO, path_in_repo=f, commit_message='kllm: prepared files for one engine version only')
+        api.delete_file(repo_id=CACHE_REPO, path_in_repo=f, commit_message='kagllm: prepared files for one engine version only')
     print(f'[strata] cache dropped {len(stale)} files from older Strata versions', flush=True)
 
 
@@ -408,7 +408,7 @@ def save_cache():
     print(f'[strata] cache uploading {total:.1f} GB ({len(files)} files)', flush=True)
     try:
         # huggingface_hub 2.x: upload_folder streams, splits big folders into several commits and resumes.
-        api.upload_folder(repo_id=CACHE_REPO, folder_path=str(stage), commit_message='kllm: Strata prepared files')
+        api.upload_folder(repo_id=CACHE_REPO, folder_path=str(stage), commit_message='kagllm: Strata prepared files')
         print(f'[strata] cache uploaded {total:.1f} GB in {time.time() - started:.0f} s', flush=True)
         drop_old_keys()
     except Exception as e:
@@ -442,13 +442,13 @@ STRATA_CELL = (_STRATA_CELL.replace("__STAGES__", json.dumps(STRATA_STAGES)).rep
 def strata_settings_cell(family: str, model: str, name: str, context: str, retry_context: str, deployed_at: float) -> str:
     """The run's Strata choices, in the first cell so the stop watcher sees DEPLOYED_AT before anything starts."""
     return "\n".join([
-        "# Written by kllm for this run.",
+        "# Written by kagllm for this run.",
         f"FAMILY = {json.dumps(family)}",
         f"MODEL_ID = {json.dumps(model)}",
         f"MODEL_NAME = {json.dumps(name)}",
         f"CONTEXT = {json.dumps(context)}  # --context as tested; RETRY_CONTEXT is the fallback if it never serves",
         f"RETRY_CONTEXT = {json.dumps(retry_context)}",
-        f"DEPLOYED_AT = {deployed_at!r}  # a `kllm down` after this moment stops the run",
+        f"DEPLOYED_AT = {deployed_at!r}  # a `kagllm down` after this moment stops the run",
     ])
 
 
@@ -461,12 +461,12 @@ def settings_cell(
     if llama_from not in LLAMA_SOURCES:
         raise ValueError(f"llama_from must be one of {LLAMA_SOURCES}")
     return "\n".join([
-        "# Written by kllm for this run.",
+        "# Written by kagllm for this run.",
         f"MODEL_REPO = {json.dumps(repo)}",
         f"MODEL_FILE = {json.dumps(file)}",
         f"MODEL_NAME = {json.dumps(name)}",
         f"CONTEXT = {int(ctx)}",
-        f"DEPLOYED_AT = {deployed_at!r}  # a `kllm down` after this moment stops the run",
+        f"DEPLOYED_AT = {deployed_at!r}  # a `kagllm down` after this moment stops the run",
         f"USE_PUBLIC_CACHE = {bool(use_public_cache)!r}",
         f"PUBLIC_CACHE_REPO = {json.dumps(public_repo)}",
         f"LLAMA_FROM = {json.dumps(llama_from)}  # auto: your cache, then the public cache, then build",
@@ -478,7 +478,7 @@ def _to_notebook(sources: list[str]) -> str:
     cells = [
         {
             "cell_type": "code",
-            "id": f"kllm-{i}",
+            "id": f"kagllm-{i}",
             "metadata": {},
             "execution_count": None,
             "outputs": [],
@@ -537,7 +537,7 @@ def parse_url(line: str) -> str | None:
 
 
 def parse_gpus(line: str) -> list[dict] | None:
-    """GPU stats from a `[kllm] gpu ...` line: one dict per GPU (util %, memory MiB, temperature C)."""
+    """GPU stats from a `[kagllm] gpu ...` line: one dict per GPU (util %, memory MiB, temperature C)."""
     match = GPU_LINE.search(line)
     if not match:
         return None
